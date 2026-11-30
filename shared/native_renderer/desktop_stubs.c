@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "app_config.h"
+#include "city_text.h"
 #include "data.h"
 #include "locations.h"
 #include "network.h"
@@ -1600,7 +1601,7 @@ void airspace_renderer_set_flight(
         desktop_remote.tracked_flight_origin,
         sizeof(desktop_remote.tracked_flight_origin),
         origin);
-    desktop_copy(
+    app_city_copy_utf8(
         desktop_remote.tracked_flight_origin_city,
         sizeof(desktop_remote.tracked_flight_origin_city),
         origin_city);
@@ -1608,7 +1609,7 @@ void airspace_renderer_set_flight(
         desktop_remote.tracked_flight_destination,
         sizeof(desktop_remote.tracked_flight_destination),
         destination);
-    desktop_copy(
+    app_city_copy_utf8(
         desktop_remote.tracked_flight_destination_city,
         sizeof(desktop_remote.tracked_flight_destination_city),
         destination_city);

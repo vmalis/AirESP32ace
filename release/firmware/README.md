@@ -8,7 +8,7 @@ These binaries target the **Waveshare ESP32-S3-Touch-AMOLED-1.75C** with 32 MB f
 |---:|---|---|
 | `0x0000` | `bootloader.bin` | ESP32-S3 bootloader |
 | `0x8000` | `partition-table.bin` | AirESP32ace partition layout |
-| `0x10000` | `AirESP32ace_191126_v03.bin` | v0.1.5 main application |
+| `0x10000` | `AirESP32ace_291126_v04.bin` | v0.1.6 main application |
 
 ## First installation
 
@@ -26,7 +26,7 @@ esptool.py --chip esp32s3 \
   --flash_size 32MB \
   0x0000 bootloader.bin \
   0x8000 partition-table.bin \
-  0x10000 AirESP32ace_191126_v03.bin
+  0x10000 AirESP32ace_291126_v04.bin
 ```
 
 If automatic download mode fails, hold the lower BOOT button while starting the flash, then release it once the serial connection begins.
@@ -37,12 +37,12 @@ When the bootloader and partition table are already installed, only the applicat
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/cu.usbmodemXXXX \
-  --after watchdog_reset write_flash 0x10000 AirESP32ace_191126_v03.bin
+  --after watchdog_reset write_flash 0x10000 AirESP32ace_291126_v04.bin
 ```
 
 The companion's firmware panel can perform the same application update after it confirms the connected USB device.
 
-The application-only update keeps settings and stored assets. Use the matching v0.1.5 companion to verify the running firmware, then **Pair This Mac** over USB if you need wireless sync. If a firmware write completes but verification times out, check the display and reconnect the data cable once the updater has stopped. Do not erase or repeatedly flash the board to work around a verification error. See the [release notes and known limits](../v0.1.5-notes.txt).
+The application-only update keeps settings and stored assets. Use the matching v0.1.6 companion to verify the running firmware. If this Mac is not paired and you need wireless sync, choose **Pair This Mac** over USB. If a firmware write completes but verification times out, check the display and reconnect the data cable once the updater has stopped. Do not erase or repeatedly flash the board to work around a verification error. See the [release notes and known limits](../v0.1.6-notes.txt).
 
 ## Configuration
 

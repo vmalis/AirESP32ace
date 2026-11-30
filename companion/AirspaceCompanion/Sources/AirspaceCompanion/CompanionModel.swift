@@ -51,7 +51,7 @@ final class CompanionModel: ObservableObject {
     @Published var trackedFlightDate: Date = CompanionModel.loadDateDefault(.trackedFlightDate) {
         didSet {
             guard !isGuidePresentation else { return }
-            UserDefaults.standard.set(
+            CompanionStorage.defaults.set(
                 trackedFlightDate.timeIntervalSince1970,
                 forKey: DefaultsKey.trackedFlightDate.rawValue
             )
@@ -85,7 +85,7 @@ final class CompanionModel: ObservableObject {
     }
     @Published var nearbyAircraftProvider: NearbyAircraftProvider = CompanionModel.loadNearbyAircraftProvider() {
         didSet {
-            UserDefaults.standard.set(nearbyAircraftProvider.rawValue, forKey: DefaultsKey.nearbyAircraftProvider.rawValue)
+            CompanionStorage.defaults.set(nearbyAircraftProvider.rawValue, forKey: DefaultsKey.nearbyAircraftProvider.rawValue)
         }
     }
     @Published var openSkyClientID: String = CompanionModel.loadCredential(
@@ -114,7 +114,7 @@ final class CompanionModel: ObservableObject {
         APICredentialState = .checking
     @Published var activeDeviceWiFiProfile: DeviceWiFiProfile = CompanionModel.loadDeviceWiFiProfile() {
         didSet {
-            UserDefaults.standard.set(activeDeviceWiFiProfile.rawValue, forKey: DefaultsKey.activeDeviceWiFiProfile.rawValue)
+            CompanionStorage.defaults.set(activeDeviceWiFiProfile.rawValue, forKey: DefaultsKey.activeDeviceWiFiProfile.rawValue)
         }
     }
     @Published var homeWiFiSSID: String = CompanionModel.loadSharedDevice()?.wifiProfiles.home.ssid ?? CompanionModel.loadDefault(.homeWiFiSSID, fallback: "") {
@@ -154,32 +154,32 @@ final class CompanionModel: ObservableObject {
         didSet { Self.storeDefault(portableRadarHalfDegrees, key: .portableRadarHalfDegrees) }
     }
     @Published private(set) var selectedRadarPreviewLocationKey = "SJC"
-    @Published var aircraftLabelsEnabled: Bool = CompanionModel.loadSharedDevice()?.display.aircraftLabels ?? UserDefaults.standard.bool(forKey: DefaultsKey.aircraftLabelsEnabled.rawValue) {
-        didSet { UserDefaults.standard.set(aircraftLabelsEnabled, forKey: DefaultsKey.aircraftLabelsEnabled.rawValue) }
+    @Published var aircraftLabelsEnabled: Bool = CompanionModel.loadSharedDevice()?.display.aircraftLabels ?? CompanionStorage.defaults.bool(forKey: DefaultsKey.aircraftLabelsEnabled.rawValue) {
+        didSet { CompanionStorage.defaults.set(aircraftLabelsEnabled, forKey: DefaultsKey.aircraftLabelsEnabled.rawValue) }
     }
     @Published var radarWedgeEnabled: Bool = CompanionModel.loadSharedDevice()?.display.radarWedge ?? CompanionModel.loadBoolDefault(.radarWedgeEnabled, fallback: true) {
-        didSet { UserDefaults.standard.set(radarWedgeEnabled, forKey: DefaultsKey.radarWedgeEnabled.rawValue) }
+        didSet { CompanionStorage.defaults.set(radarWedgeEnabled, forKey: DefaultsKey.radarWedgeEnabled.rawValue) }
     }
     @Published var issFlagsEnabled: Bool = CompanionModel.loadSharedDevice()?.display.issFlags ?? CompanionModel.loadBoolDefault(.issFlagsEnabled, fallback: false) {
-        didSet { UserDefaults.standard.set(issFlagsEnabled, forKey: DefaultsKey.issFlagsEnabled.rawValue) }
+        didSet { CompanionStorage.defaults.set(issFlagsEnabled, forKey: DefaultsKey.issFlagsEnabled.rawValue) }
     }
     @Published var weatherDisplayUnits: WeatherDisplayUnits =
         WeatherDisplayUnits(
             rawValue: CompanionModel.loadSharedDevice()?.display.weatherUnits ?? ""
         ) ?? WeatherDisplayUnits(
-            rawValue: UserDefaults.standard.string(
+            rawValue: CompanionStorage.defaults.string(
                 forKey: DefaultsKey.weatherDisplayUnits.rawValue
             ) ?? ""
         ) ?? .celsius {
         didSet {
-            UserDefaults.standard.set(
+            CompanionStorage.defaults.set(
                 weatherDisplayUnits.rawValue,
                 forKey: DefaultsKey.weatherDisplayUnits.rawValue
             )
         }
     }
     @Published var accentColor: DeviceAccentColor = CompanionModel.loadAccentColor() {
-        didSet { UserDefaults.standard.set(accentColor.rawValue, forKey: DefaultsKey.accentColor.rawValue) }
+        didSet { CompanionStorage.defaults.set(accentColor.rawValue, forKey: DefaultsKey.accentColor.rawValue) }
     }
     @Published var customAccentColors: [String: String] =
         CompanionModel.loadCustomAccentColors() {
@@ -192,7 +192,7 @@ final class CompanionModel: ObservableObject {
                 return
             }
             if let data = try? JSONEncoder().encode(normalized) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey: DefaultsKey.customAccentColors.rawValue
                 )
@@ -212,7 +212,7 @@ final class CompanionModel: ObservableObject {
                 return
             }
             if let data = try? JSONEncoder().encode(normalized) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey: DefaultsKey.customRadarLocations.rawValue
                 )
@@ -227,7 +227,7 @@ final class CompanionModel: ObservableObject {
                 radarCityKeys = normalized
                 return
             }
-            UserDefaults.standard.set(
+            CompanionStorage.defaults.set(
                 normalized,
                 forKey: DefaultsKey.radarCityKeys.rawValue
             )
@@ -252,7 +252,7 @@ final class CompanionModel: ObservableObject {
                 clockCityKeys = normalized
                 return
             }
-            UserDefaults.standard.set(
+            CompanionStorage.defaults.set(
                 normalized,
                 forKey: DefaultsKey.clockCityKeys.rawValue
             )
@@ -351,7 +351,7 @@ final class CompanionModel: ObservableObject {
                 selectedLaunchAgencies = [.spacex]
                 return
             }
-            UserDefaults.standard.set(
+            CompanionStorage.defaults.set(
                 selectedLaunchAgencies.map(\.rawValue).sorted(),
                 forKey: DefaultsKey.launchAgencies.rawValue
             )
@@ -363,7 +363,7 @@ final class CompanionModel: ObservableObject {
         CompanionModel.loadDockSchedule() {
         didSet {
             if let data = try? JSONEncoder().encode(dockSchedule) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey: DefaultsKey.dockSchedule.rawValue
                 )
@@ -376,7 +376,7 @@ final class CompanionModel: ObservableObject {
         CompanionModel.loadMainScreenOrder() {
         didSet {
             if let data = try? JSONEncoder().encode(mainScreenOrder) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey: DefaultsKey.mainScreenOrder.rawValue
                 )
@@ -490,7 +490,7 @@ final class CompanionModel: ObservableObject {
             clearTrackedFlightPresentation()
         }
 
-        if resumeSavedMonitoring && UserDefaults.standard.bool(
+        if resumeSavedMonitoring && CompanionStorage.defaults.bool(
             forKey: DefaultsKey.trackedFlightMonitoringActive.rawValue
         ) {
             Task { @MainActor [weak self] in
@@ -1397,7 +1397,7 @@ final class CompanionModel: ObservableObject {
         trackedFlightPollingText = "Nothing to track"
         flightStatusText = "Nothing to track. Add a flight number and date to begin."
         renderState = .idle
-        UserDefaults.standard.set(
+        CompanionStorage.defaults.set(
             false,
             forKey: DefaultsKey.trackedFlightMonitoringActive.rawValue
         )
@@ -1515,7 +1515,7 @@ final class CompanionModel: ObservableObject {
                         style: selectedStyle
                     )
                 }
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     false,
                     forKey: DefaultsKey.trackedFlightMonitoringActive.rawValue
                 )
@@ -1587,7 +1587,7 @@ final class CompanionModel: ObservableObject {
                         )
                     }
                 }
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     true,
                     forKey: DefaultsKey.trackedFlightMonitoringActive.rawValue
                 )
@@ -1680,7 +1680,7 @@ final class CompanionModel: ObservableObject {
             if let data = try? JSONEncoder().encode(
                 nextLaunch
             ) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey:
                         DefaultsKey.nextLaunch.rawValue
@@ -1689,7 +1689,7 @@ final class CompanionModel: ObservableObject {
             if let data = try? JSONEncoder().encode(
                 filtered
             ) {
-                UserDefaults.standard.set(
+                CompanionStorage.defaults.set(
                     data,
                     forKey:
                         DefaultsKey.nextLaunches.rawValue
@@ -2633,6 +2633,19 @@ final class CompanionModel: ObservableObject {
     private func preparedFlightPackagesForPush() async throws -> [PreparedFlightPackage] {
         var packages: [PreparedFlightPackage] = []
         for (planIndex, plan) in flightPlans.enumerated() {
+            if let old = resolvedFlights[plan.id], old.needsLegacyScheduleCheck(at: Date()) {
+                // Legacy timestamps alone do not tell us whether they came
+                // from an absolute provider instant or a mis-zoned local clock.
+                // Re-resolve the same plan before writing anything to the board.
+                guard let fresh = try? await fetchTrackedFlight(number: plan.flightNumber,
+                           date: plan.departureDate, selection: plan.legSelection),
+                      fresh.origin.code == old.origin.code, fresh.destination.code == old.destination.code,
+                      !fresh.needsLegacyScheduleCheck(at: Date()),
+                      let idx = flightPlans.firstIndex(where: { $0 == plan })
+                else { throw CompanionSyncError.unverifiedLegacySchedule(plan.flightNumber) }
+                resolvedFlights[plan.id] = fresh
+                updatePlan(at: idx, with: fresh)
+            }
             guard let flight = resolvedFlights[plan.id] else { throw CompanionSyncError.unresolvedTrackedFlight }
             pushState = .pushing(
                 "Checking cached maps \(planIndex + 1)/\(flightPlans.count)…"
@@ -2896,10 +2909,7 @@ final class CompanionModel: ObservableObject {
     }
 
     private var previewAssetDirectory: URL {
-        let pictures = FileManager.default.urls(
-            for: .picturesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        let pictures = CompanionStorage.directory(.picturesDirectory, fallback: FileManager.default.homeDirectoryForCurrentUser)
         return pictures.appendingPathComponent(
             "AirspaceInstrument",
             isDirectory: true
@@ -3151,7 +3161,7 @@ final class CompanionModel: ObservableObject {
 
     private func persistFlightPlans() {
         guard let data = try? JSONEncoder().encode(flightPlans) else { return }
-        UserDefaults.standard.set(
+        CompanionStorage.defaults.set(
             data,
             forKey: DefaultsKey.trackedFlightPlans.rawValue
         )
@@ -3167,7 +3177,7 @@ final class CompanionModel: ObservableObject {
             result[entry.key.uuidString] = entry.value
         }
         guard let data = try? JSONEncoder().encode(retained) else { return }
-        UserDefaults.standard.set(
+        CompanionStorage.defaults.set(
             data,
             forKey: DefaultsKey.resolvedTrackedFlights.rawValue
         )
@@ -3309,7 +3319,7 @@ final class CompanionModel: ObservableObject {
                     return $0.departureDate < $1.departureDate
                 }
         }
-        if let data = UserDefaults.standard.data(
+        if let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.trackedFlightPlans.rawValue
         ),
            let plans = try? JSONDecoder().decode([PlannedFlight].self, from: data) {
@@ -3322,7 +3332,7 @@ final class CompanionModel: ObservableObject {
         }
 
         let number = normalizedFlightNumber(
-            UserDefaults.standard.string(
+            CompanionStorage.defaults.string(
                 forKey: DefaultsKey.trackedFlightNumber.rawValue
             ) ?? "YP111"
         )
@@ -3338,7 +3348,7 @@ final class CompanionModel: ObservableObject {
     private static func loadResolvedFlights(
         for plans: [PlannedFlight]
     ) -> [UUID: TrackedFlight] {
-        guard let data = UserDefaults.standard.data(
+        guard let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.resolvedTrackedFlights.rawValue
         ),
         let cached = try? JSONDecoder().decode(
@@ -3384,7 +3394,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadNextLaunch() -> TrackedLaunch {
         guard
-            let data = UserDefaults.standard.data(
+            let data = CompanionStorage.defaults.data(
                 forKey:
                     DefaultsKey.nextLaunch.rawValue
             ),
@@ -3400,7 +3410,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadNextLaunches() -> [TrackedLaunch] {
         guard
-            let data = UserDefaults.standard.data(
+            let data = CompanionStorage.defaults.data(
                 forKey:
                     DefaultsKey.nextLaunches.rawValue
             ),
@@ -3468,15 +3478,15 @@ final class CompanionModel: ObservableObject {
     }
 
     private static func loadDefault(_ key: DefaultsKey, fallback: String) -> String {
-        UserDefaults.standard.string(forKey: key.rawValue) ?? fallback
+        CompanionStorage.defaults.string(forKey: key.rawValue) ?? fallback
     }
 
     private static func storeDefault(_ value: String, key: DefaultsKey) {
-        UserDefaults.standard.set(value, forKey: key.rawValue)
+        CompanionStorage.defaults.set(value, forKey: key.rawValue)
     }
 
     private static func loadDateDefault(_ key: DefaultsKey) -> Date {
-        let stored = UserDefaults.standard.double(forKey: key.rawValue)
+        let stored = CompanionStorage.defaults.double(forKey: key.rawValue)
         if stored > 0 {
             return Date(timeIntervalSince1970: stored)
         }
@@ -3484,7 +3494,7 @@ final class CompanionModel: ObservableObject {
     }
 
     private static func loadNearbyAircraftProvider() -> NearbyAircraftProvider {
-        guard let rawValue = UserDefaults.standard.string(forKey: DefaultsKey.nearbyAircraftProvider.rawValue),
+        guard let rawValue = CompanionStorage.defaults.string(forKey: DefaultsKey.nearbyAircraftProvider.rawValue),
               let provider = NearbyAircraftProvider(rawValue: rawValue) else {
             return .openSky
         }
@@ -3496,7 +3506,7 @@ final class CompanionModel: ObservableObject {
            let profile = DeviceWiFiProfile(rawValue: rawValue) {
             return profile
         }
-        guard let rawValue = UserDefaults.standard.string(forKey: DefaultsKey.activeDeviceWiFiProfile.rawValue),
+        guard let rawValue = CompanionStorage.defaults.string(forKey: DefaultsKey.activeDeviceWiFiProfile.rawValue),
               let profile = DeviceWiFiProfile(rawValue: rawValue) else {
             return .home
         }
@@ -3505,7 +3515,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadAccentColor() -> DeviceAccentColor {
         let rawValue = loadSharedDevice()?.display.accentColor ??
-            UserDefaults.standard.string(forKey: DefaultsKey.accentColor.rawValue)
+            CompanionStorage.defaults.string(forKey: DefaultsKey.accentColor.rawValue)
         guard let rawValue else {
             return .green
         }
@@ -3552,7 +3562,7 @@ final class CompanionModel: ObservableObject {
         if let colors = loadSharedDevice()?.display.accentColors {
             return normalizeCustomAccentColors(colors)
         }
-        guard let data = UserDefaults.standard.data(
+        guard let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.customAccentColors.rawValue
         ), let colors = try? JSONDecoder().decode(
             [String: String].self,
@@ -3565,7 +3575,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadClockCityKeys() -> [String] {
         let stored = SharedConfigurationStore.load()?.companion.clockCities ??
-            UserDefaults.standard.stringArray(
+            CompanionStorage.defaults.stringArray(
             forKey: DefaultsKey.clockCityKeys.rawValue
         ) ?? RadarLocationPreset.defaultClockCityKeys
         return normalizeClockCityKeys(
@@ -3576,7 +3586,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadRadarCityKeys() -> [String] {
         let stored = SharedConfigurationStore.load()?.companion.radarCities ??
-            UserDefaults.standard.stringArray(
+            CompanionStorage.defaults.stringArray(
                 forKey: DefaultsKey.radarCityKeys.rawValue
             ) ?? RadarLocationPreset.all.map(\.key)
         return normalizeRadarCityKeys(stored)
@@ -3588,7 +3598,7 @@ final class CompanionModel: ObservableObject {
             .companion.radarLocations {
             return normalizeCustomRadarLocations(shared)
         }
-        guard let data = UserDefaults.standard.data(
+        guard let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.customRadarLocations.rawValue
         ), let stored = try? JSONDecoder().decode(
             [SharedConfiguration.LocationDefinition].self,
@@ -3618,7 +3628,7 @@ final class CompanionModel: ObservableObject {
         if let shared = SharedConfigurationStore.load()?
             .companion.dockSchedule {
             stored = shared
-        } else if let data = UserDefaults.standard.data(
+        } else if let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.dockSchedule.rawValue
         ) {
             stored = try? JSONDecoder().decode(
@@ -3652,7 +3662,7 @@ final class CompanionModel: ObservableObject {
         if let shared = SharedConfigurationStore.load()?
             .companion.mainScreens {
             stored = shared
-        } else if let data = UserDefaults.standard.data(
+        } else if let data = CompanionStorage.defaults.data(
             forKey: DefaultsKey.mainScreenOrder.rawValue
         ) {
             stored = try? JSONDecoder().decode(
@@ -3764,7 +3774,7 @@ final class CompanionModel: ObservableObject {
 
     private static func loadLaunchAgencies() -> Set<LaunchAgency> {
         let rawValues = SharedConfigurationStore.load()?.companion.launchAgencies ??
-            UserDefaults.standard.stringArray(
+            CompanionStorage.defaults.stringArray(
                 forKey: DefaultsKey.launchAgencies.rawValue
             ) ?? LaunchAgency.allCases.map(\.rawValue)
         let result = Set(rawValues.compactMap(LaunchAgency.init(rawValue:)))
@@ -3776,10 +3786,10 @@ final class CompanionModel: ObservableObject {
     }
 
     private static func loadBoolDefault(_ key: DefaultsKey, fallback: Bool) -> Bool {
-        guard UserDefaults.standard.object(forKey: key.rawValue) != nil else {
+        guard CompanionStorage.defaults.object(forKey: key.rawValue) != nil else {
             return fallback
         }
-        return UserDefaults.standard.bool(forKey: key.rawValue)
+        return CompanionStorage.defaults.bool(forKey: key.rawValue)
     }
 }
 
@@ -3798,6 +3808,7 @@ private enum CompanionSyncError: LocalizedError {
     )
     case trackedFlightDidNotClear
     case unresolvedTrackedFlight
+    case unverifiedLegacySchedule(String)
 
     var errorDescription: String? {
         switch self {
@@ -3814,6 +3825,8 @@ private enum CompanionSyncError: LocalizedError {
             return "The device kept its previous tracked flight after the clear command."
         case .unresolvedTrackedFlight:
             return "The scheduled flight has not resolved yet, so its device state cannot be verified. Refresh the flight and try Sync again."
+        case .unverifiedLegacySchedule(let number):
+            return "The older timetable for \(number) has no verified airport time zone. Refresh or reselect this flight before syncing; the board’s queue has not been replaced."
         }
     }
 }

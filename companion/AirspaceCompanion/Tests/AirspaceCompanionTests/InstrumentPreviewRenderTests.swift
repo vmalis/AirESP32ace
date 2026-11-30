@@ -173,22 +173,24 @@ final class InstrumentPreviewRenderTests: XCTestCase {
     }
 
     func testCompanionLoadsExistingMapAssetsOnStartup() throws {
-        let pictures = FileManager.default.urls(
-            for: .picturesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        let testRoot = try XCTUnwrap(CompanionStorage.testRoot)
+        let pictures = CompanionStorage.directory(.picturesDirectory, fallback: testRoot)
+        XCTAssertEqual(pictures.deletingLastPathComponent().standardizedFileURL, testRoot.standardizedFileURL)
         let cache = pictures.appendingPathComponent(
             "AirspaceInstrument",
             isDirectory: true
         )
-        guard FileManager.default.fileExists(
-            atPath: cache
-                .appendingPathComponent(
-                    "YP111_geodesic_map_466.png"
-                )
-                .path
-        ) else {
-            throw XCTSkip("No generated map cache on this Mac")
+        // Build synthetic fixtures at the names the model would read. Never
+        // inspect a developer's Pictures directory just to get a test to run.
+        let initial = CompanionModel(resumeSavedMonitoring: false)
+        let city = initial.selectedRadarPreviewLocationKey, flight = initial.trackedFlight.marketingNumber
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let sample = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.gray.setFill(); rect.fill(); return true
+        }
+        let png = try XCTUnwrap(Self.pngData(sample))
+        for file in ["\(city)_radar_map_20mi_466.png", "\(flight)_geodesic_map_466.png", "\(flight)_route_map_466.png"] {
+            try png.write(to: cache.appendingPathComponent(file))
         }
 
         let model = CompanionModel(resumeSavedMonitoring: false)

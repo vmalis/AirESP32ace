@@ -175,6 +175,8 @@ void app_remote_merge_status(app_remote_status_t *current, const app_remote_stat
                              bool tracker_owns_updates, bool launches_own_updates);
 bool app_remote_decode_state(const struct cJSON *root, app_remote_status_t *out);
 void app_remote_publish_tracker(const app_remote_status_t *flight, bool owns_updates);
+/* Paired service/USB diagnostic only: check sizes in one captured bank generation. */
+bool app_remote_committed_slot_masks(unsigned slot, uint32_t banks, unsigned *maps, unsigned *flags);
 bool app_remote_get_launch_status(
     app_remote_launch_agency_t agency,
     app_remote_status_t *out);

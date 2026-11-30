@@ -11,7 +11,29 @@ struct Airport: Identifiable, Hashable, Codable {
     let city: String
     let coordinate: CLLocationCoordinate2D
     var countryCode: String? = nil
-    var timeZoneIdentifier: String? = nil
+    private var storedTimeZoneIdentifier: String?
+    private enum CodingKeys: String, CodingKey {
+        case code, name, city, coordinate, countryCode, storedTimeZoneIdentifier = "timeZoneIdentifier"
+    }
+
+    init(code: String, name: String, city: String, coordinate: CLLocationCoordinate2D,
+         countryCode: String? = nil, timeZoneIdentifier: String? = nil) {
+        self.code = code; self.name = name; self.city = city
+        self.coordinate = coordinate; self.countryCode = countryCode
+        self.storedTimeZoneIdentifier = timeZoneIdentifier
+        // Persist which zone was used at preparation time, not just its current offset.
+        self.storedTimeZoneIdentifier = self.timeZoneIdentifier
+    }
+
+    var hadValidatedTimeZone: Bool {
+        storedTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)) != nil
+    }
+
+    var timeZoneIdentifier: String? {
+        if hadValidatedTimeZone { return storedTimeZoneIdentifier }
+        // Also works on v0.1.5 Codable records that lack a provider zone.
+        return AirportCityCatalog.timeZone(for: self)
+    }
 
     /// Some airport-provider tiers omit `city`. Keep older saved plans usable
     /// without another provider request or adding a Radar city to the device.
@@ -73,6 +95,22 @@ extension CLLocationCoordinate2D: @retroactive Codable {
     }
 }
 
+enum FlightLifecycleText {
+    // Interpret a leading lifecycle, not an arbitrary substring. A forecast
+    // ("Arrival delayed") or a negation is not proof that a plane landed.
+    static func phase(_ status: String) -> String? {
+        let head = status.lowercased().components(separatedBy: " - ")[0]
+            .prefix { !"/(·—".contains($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch head {
+        case "arrived", "landed", "landed after diversion": return "arrived"
+        case "cancelled", "canceled", "flight cancelled": return "cancelled"
+        case "diverted", "flight diverted": return "diverted"
+        case "en route", "en-route", "enroute", "airborne", "active": return "enroute"
+        default: return nil
+        }
+    }
+}
+
 struct TrackedFlight: Identifiable, Hashable, Codable {
     var id: String { marketingNumber }
     let airlineName: String
@@ -107,37 +145,41 @@ struct TrackedFlight: Identifiable, Hashable, Codable {
     var originGate: String? = nil
     var destinationTerminal: String? = nil
     var destinationGate: String? = nil
+    /// True for new AirLabs records: sourced from Unix timestamps or a
+    /// uniquely resolvable airport-local timetable, never the Mac time zone.
+    var scheduleTimeBasisVerified: Bool? = nil
+
+    func needsLegacyScheduleCheck(at now: Date) -> Bool {
+        guard scheduleTimeBasisVerified != true,
+              !origin.hadValidatedTimeZone || !destination.hadValidatedTimeZone,
+              dataSourceSummary == "AirLabs fallback" || dataSourceSummary.contains("Awaiting live position"),
+              journeyPhase(at: now) == "preflight",
+              actualArrival == nil, actualDeparture == nil,
+              let end = estimatedArrival ?? estimatedDeparture ?? scheduledDeparture else { return false }
+        // Historic prescriptions are not rewritten; keep their IDs and maps.
+        return end.addingTimeInterval(24 * 3600) >= now
+    }
 
     var journeyPhase: String {
         journeyPhase(at: Date())
     }
 
     func journeyPhase(at now: Date) -> String {
-        if liveStatusSummary.localizedCaseInsensitiveContains("cancelled") ||
-            liveStatusSummary.localizedCaseInsensitiveContains("canceled") { return "cancelled" }
-        if actualArrival != nil ||
-            liveStatusSummary.localizedCaseInsensitiveContains("arrived") ||
-            liveStatusSummary.localizedCaseInsensitiveContains("landed") {
-            return "arrived"
-        }
-        if liveStatusSummary.localizedCaseInsensitiveContains("diverted") { return "diverted" }
+        let phase = FlightLifecycleText.phase(liveStatusSummary)
+        if phase == "cancelled" { return "cancelled" }
+        if actualArrival != nil || phase == "arrived" { return "arrived" }
+        if phase == "diverted" { return "diverted" }
         if hasInferredTerminalState(at: now) {
             return "arrived"
         }
-        if actualDeparture != nil ||
-            liveStatusSummary.localizedCaseInsensitiveContains("en route") ||
-            liveStatusSummary.localizedCaseInsensitiveContains("airborne") {
+        if actualDeparture != nil || phase == "enroute" {
             return "enroute"
         }
         return "preflight"
     }
 
     var isActivelyTrackable: Bool {
-        guard journeyPhase != "arrived", journeyPhase != "cancelled" else { return false }
-        let normalizedStatus = liveStatusSummary.lowercased()
-        return !normalizedStatus.contains("arrived")
-            && !normalizedStatus.contains("landed")
-            && !normalizedStatus.contains("cancelled")
+        journeyPhase != "arrived" && journeyPhase != "cancelled"
     }
 
     static let airPremiaYP111 = TrackedFlight(
@@ -171,7 +213,9 @@ extension TrackedFlight {
             return phase == "arrived" ? "Landed after diversion" : "Flight diverted"
         }
         if phase == "preflight", let departure = estimatedDeparture ?? scheduledDeparture,
-           departure <= now { return "Awaiting departure" }
+           departure <= now {
+            return isDepartureDelayed ? "Delayed · departure unconfirmed" : "Departure unconfirmed"
+        }
         return nil
     }
 
@@ -227,15 +271,9 @@ extension TrackedFlight {
               let expectedArrival = estimatedArrival
         else { return false }
 
-        let normalizedStatus = liveStatusSummary.lowercased()
-        guard !normalizedStatus.contains("cancelled"),
-              !normalizedStatus.contains("canceled")
-        else { return false }
-
-        let occurrenceStarted = actualDeparture != nil ||
-            normalizedStatus.contains("en route") ||
-            normalizedStatus.contains("enroute") ||
-            normalizedStatus.contains("airborne")
+        let phase = FlightLifecycleText.phase(liveStatusSummary)
+        guard phase != "cancelled" else { return false }
+        let occurrenceStarted = actualDeparture != nil || phase == "enroute"
         guard occurrenceStarted else { return false }
 
         let timeSinceArrival = now.timeIntervalSince(expectedArrival)
@@ -424,16 +462,12 @@ struct PlannedFlight: Codable, Identifiable, Hashable {
         if actualArrival != nil {
             return true
         }
-        let normalized = statusSummary.lowercased()
-        return normalized.contains("arrived") ||
-            normalized.contains("landed") ||
+        return FlightLifecycleText.phase(statusSummary) == "arrived" ||
             (isComplete && !isCancelled)
     }
 
     var isCancelled: Bool {
-        let normalized = statusSummary.lowercased()
-        return normalized.contains("cancelled") ||
-            normalized.contains("canceled")
+        FlightLifecycleText.phase(statusSummary) == "cancelled"
     }
 
     var arrivalReferenceDate: Date? {
@@ -465,9 +499,25 @@ struct PlannedFlight: Codable, Identifiable, Hashable {
         guard !isTerminal,
               actualDeparture != nil || effectiveDeparture <= now
         else { return false }
-        return now >= effectiveArrival.addingTimeInterval(
+        // Soft display eligibility must not shorten the existing retention of
+        // a saved plan, including plans lacking an arrival estimate.
+        return now >= max(effectiveArrival, unconfirmedPreflightEnd ?? effectiveArrival).addingTimeInterval(
             Self.unconfirmedArrivalTimeoutInterval
         )
+    }
+
+    fileprivate var confirmedActive: Bool {
+        let phase = FlightLifecycleText.phase(statusSummary)
+        return !isTerminal && (actualDeparture != nil || phase == "enroute" || phase == "diverted")
+    }
+
+    /// The end of an *unconfirmed* schedule, not an inferred landing. If a
+    /// delay moved ETD beyond an out-of-date ETA, give the revised ETD time.
+    fileprivate var unconfirmedPreflightEnd: Date? {
+        guard !isTerminal, !confirmedActive else { return nil }
+        let departure = effectiveDeparture
+        if let estimatedArrival, estimatedArrival > departure { return estimatedArrival }
+        return departure.addingTimeInterval(2 * 3600)
     }
 }
 
@@ -477,25 +527,28 @@ enum PlannedFlightPriority {
         currentPlanID: UUID? = nil,
         at now: Date = Date()
     ) -> PlannedFlight? {
-        let available = plans.filter {
+        let nonterminal = plans.filter {
             !$0.isTerminal &&
                 !$0.hasExceededUnconfirmedArrivalWindow(at: now)
         }
+        let available = nonterminal.filter { ($0.unconfirmedPreflightEnd ?? .distantFuture) > now }
+        let recentUnconfirmed = nonterminal.filter {
+            guard let end = $0.unconfirmedPreflightEnd else { return false }
+            return now >= end && now.timeIntervalSince(end) < 2 * 3600
+        }.max { ($0.unconfirmedPreflightEnd ?? .distantPast) < ($1.unconfirmedPreflightEnd ?? .distantPast) }
         let retained = plans.filter {
             ($0.hasArrived && $0.isWithinPostArrivalRetention(at: now)) ||
             ($0.isCancelled && ($0.lastRefreshed ?? .distantPast)
                 .addingTimeInterval(PlannedFlight.postArrivalRetentionInterval) > now)
         }
 
-        // Within the conservative stale-occurrence window, a flight keeps the
-        // tracker until a provider explicitly reports a terminal state.
-        // Schedule estimates must never make a newer departure steal an
-        // aircraft that may still be airborne.
+        // A missed schedule alone is not evidence the plane is airborne.
         if let currentPlanID,
            let current = available.first(where: { $0.id == currentPlanID }),
-           current.actualDeparture != nil || current.effectiveDeparture <= now {
+           current.confirmedActive {
             return current
         }
+        if let active = available.first(where: { $0.confirmedActive }) { return active }
 
         // A terminal notice remains available for two hours, but cannot
         // displace an airborne flight or an imminent connection.
@@ -507,32 +560,9 @@ enum PlannedFlightPriority {
             ($1.arrivalReferenceDate ?? $1.lastRefreshed ?? .distantPast)
         }) { return notice }
 
-        guard !available.isEmpty else { return nil }
+        guard !available.isEmpty else { return recentUnconfirmed }
 
-        let underway = available.filter {
-            $0.effectiveDeparture <= now && now < $0.effectiveArrival
-        }
-        if !underway.isEmpty {
-            return underway.min {
-                if $0.effectiveDeparture == $1.effectiveDeparture {
-                    return $0.addedAt < $1.addedAt
-                }
-                return $0.effectiveDeparture < $1.effectiveDeparture
-            }
-        }
-
-        let upcoming = available.filter { $0.effectiveDeparture > now }
-        if !upcoming.isEmpty {
-            return upcoming.min {
-                if $0.effectiveDeparture == $1.effectiveDeparture {
-                    return $0.addedAt < $1.addedAt
-                }
-                return $0.effectiveDeparture < $1.effectiveDeparture
-            }
-        }
-
-        // A stale estimated arrival is not permission to advance. Prefer the
-        // oldest unfinished flight until it is reported terminal or removed.
+        // Among still-plausible prescriptions prefer the earliest revised departure.
         return available.min {
             if $0.effectiveDeparture == $1.effectiveDeparture {
                 return $0.addedAt < $1.addedAt

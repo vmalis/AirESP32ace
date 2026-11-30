@@ -70,9 +70,75 @@ static void durable_queue(void)
     file = tmpfile(); assert(file); assert(fwrite(legacy,1,100,file)==100); rewind(file);
     assert(!app_tracker_store_read(file,&roundtrip)); fclose(file);
 }
+static void missed_departure_queue(void)
+{
+    /* Replay a short connecting itinerary without any real credentials, I/O
+     * or saved user data. No-match/empty replies are not a departure. */
+    app_tracker_flight_t q[2] = {flight(), flight()};
+    int64_t dep = q[0].scheduled_departure, eta = dep + 3900;
+    for (unsigned i = 0; i < 2; i++) {
+        q[i].scheduled_departure = dep + i * 7200;
+        q[i].display.tracked_flight_actual_departure_unix = 0;
+        q[i].display.tracked_flight_estimated_departure_unix = q[i].scheduled_departure;
+        q[i].display.tracked_flight_estimated_arrival_unix = eta + i * 7200;
+        strcpy(q[i].display.tracked_flight_journey_phase, "preflight");
+    }
+    strcpy(q[0].provider_id, "fixture-A");
+    assert(app_tracker_select(q,2,0,eta-1)==0);
+    assert(app_tracker_select(q,2,0,eta)==1);
+    assert(app_tracker_select(q,1,0,eta+7199)==0);
+    assert(app_tracker_select(q,1,0,eta+7200)==-1);
+    assert(!app_tracker_terminal(&q[0]) && q[0].display.tracked_flight_valid);
+    assert(!app_tracker_motion_due(&q[0],eta));
+    assert(app_tracker_schedule_interval(&q[0],eta)==3600);
+    /* The next countdown and its data calls take priority. During idle time
+     * the previous prescription can still recover from a provider outage. */
+    assert(app_tracker_poll_slot(q,2,1,eta)==1);
+    q[1].next_schedule = eta+600;
+    assert(app_tracker_poll_slot(q,2,1,eta)==0);
+    q[0].next_schedule = eta+3600;
+    assert(app_tracker_poll_slot(q,2,1,eta)==1);
+    assert(app_tracker_poll_slot(q,1,-1,eta+7200)==0);
+    cJSON *r = cJSON_Parse("{\"flights\":[{\"fa_flight_id\":\"fixture-A\",\"status\":\"Scheduled / Delayed\","
+                           "\"estimated_out\":1789258500}]}");
+    assert(app_tracker_parse_schedule(&q[0],r,true,eta)); cJSON_Delete(r);
+    assert(q[0].display.tracked_flight_delayed && !app_tracker_terminal(&q[0]));
+    /* Revised departure still in the future; obsolete ETA must not hide it. */
+    assert(q[0].display.tracked_flight_estimated_departure_unix > eta);
+    assert(app_tracker_select(q,2,1,eta)==0);
+    r = cJSON_Parse("{\"flights\":[{\"fa_flight_id\":\"fixture-A\",\"status\":\"Arrived / Delayed\"}]}");
+    assert(app_tracker_parse_schedule(&q[0],r,true,dep-3600));
+    assert(!app_tracker_terminal(&q[0])); /* future occurrence */
+    assert(app_tracker_parse_schedule(&q[0],r,true,dep+9000)); cJSON_Delete(r);
+    assert(app_tracker_terminal(&q[0]));
+    assert(app_tracker_select(q,2,0,dep+9000)==1);
+    q[0]=q[1]; strcpy(q[0].provider_id,"fixture-A");
+    r=cJSON_Parse("{\"flights\":[{\"fa_flight_id\":\"fixture-A\",\"status\":\"Arrival delayed\"}]}");
+    assert(app_tracker_parse_schedule(&q[0],r,true,dep+9000)); cJSON_Delete(r);
+    assert(!app_tracker_terminal(&q[0]));
+    r=cJSON_Parse("{\"flights\":[{\"fa_flight_id\":\"fixture-A\",\"status\":\"En Route / Delayed\"}]}");
+    assert(app_tracker_parse_schedule(&q[0],r,true,dep+9000)); cJSON_Delete(r);
+    assert(app_tracker_airborne(&q[0]) && app_tracker_select(q,2,0,dep+20000)==0);
+    q[0]=q[1]; q[0].display.tracked_flight_estimated_arrival_unix=0;
+    assert(app_tracker_select(q,1,0,q[0].scheduled_departure+4*3600)==-1);
+    app_tracker_reconcile(&q[0],q[0].scheduled_departure+26*3600);
+    assert(!q[0].display.tracked_flight_valid && !app_tracker_terminal(&q[0]));
+    q[0]=flight(); /* Booking and operating flight numbers can differ. */
+    r=cJSON_Parse("{\"flights\":[{\"ident_iata\":\"XX987\",\"ident_icao\":\"ZZZ987\","
+                  "\"atc_ident\":\"ZZZ9AH\",\"codeshares_iata\":[\"YP114\"],"
+                  "\"origin\":{\"code_iata\":\"SFO\"},\"destination\":{\"code_iata\":\"ICN\"},"
+                  "\"scheduled_out\":1789252560,\"status\":\"Landed / Delayed\"}]}");
+    q[0].scheduled_departure+=86400;
+    assert(!app_tracker_parse_schedule(&q[0],r,true,dep+9000));
+    q[0].scheduled_departure-=86400;
+    assert(app_tracker_parse_schedule(&q[0],r,true,dep+9000)); cJSON_Delete(r);
+    assert(app_tracker_terminal(&q[0]) && !strcmp(q[0].display.tracked_flight_number,"YP114"));
+    assert(!strcmp(q[0].display.tracked_flight_callsign,"ZZZ9AH"));
+}
 int main(void)
 {
     durable_queue();
+    missed_departure_queue();
     app_tracker_flight_t f = flight();
     app_tracker_flight_t repair = flight();
     f.display.route_progress = 0.6;

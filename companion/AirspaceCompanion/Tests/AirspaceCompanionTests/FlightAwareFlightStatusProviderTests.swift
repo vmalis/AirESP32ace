@@ -462,6 +462,24 @@ final class FlightAwareFlightStatusProviderTests: XCTestCase {
         )
         XCTAssertEqual(tracked.journeyPhase, "preflight")
         XCTAssertNil(tracked.actualArrival)
+
+        // Later, the same row has a departure but no actual arrival time.
+        // The qualified arrival status must win over that older departure.
+        let original = try XCTUnwrap(FlightAwareURLProtocol.handler)
+        FlightAwareURLProtocol.handler = { request in
+            let (response, data) = try original(request)
+            guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var rows = root["flights"] as? [[String: Any]], !rows.isEmpty else { return (response,data) }
+            rows[0]["actual_out"] = "2026-08-08T20:45:00Z"
+            rows[0]["status"] = "Arrived / Delayed"
+            root["flights"] = rows
+            return (response, try JSONSerialization.data(withJSONObject: root))
+        }
+        let afterArrival = now.addingTimeInterval(11 * 3600)
+        let later = FlightAwareFlightStatusProvider(apiKey:"test", session:session, now:{ afterArrival })
+        let arrived = try await later.flightLegs(for:"WN3565", on:now)
+        XCTAssertEqual(arrived.first?.statusSummary, "Arrived")
+        XCTAssertEqual(arrived.first?.isComplete, true)
     }
 
     func testAirborneGateRefreshUsesDurationBasedCadence() async throws {

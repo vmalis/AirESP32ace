@@ -27,6 +27,8 @@ add_subdirectory("${AIRSPACE_LVGL}" "${CMAKE_BINARY_DIR}/lvgl")
 add_library(AirspaceRenderer SHARED
     "${AIRSPACE_FIRMWARE_MAIN}/main.c"
     "${AIRSPACE_FIRMWARE_MAIN}/aircraft_icons.c"
+    "${AIRSPACE_FIRMWARE_MAIN}/airspace_city_12.c"
+    "${AIRSPACE_FIRMWARE_MAIN}/airspace_city_14.c"
     "${AIRSPACE_FIRMWARE_MAIN}/aircraft_type_registry.c"
     "${AIRSPACE_FIRMWARE_MAIN}/api_logos.c"
     "${AIRSPACE_FIRMWARE_MAIN}/cargo_logos.c"

@@ -380,10 +380,7 @@ enum ProjectAssetCatalog {
     }
 
     private static var airlineLogoCacheDirectory: URL {
-        let base = FileManager.default.urls(
-            for: .cachesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.temporaryDirectory
+        let base = CompanionStorage.directory(.cachesDirectory, fallback: FileManager.default.temporaryDirectory)
         return base
             .appendingPathComponent(
                 "com.vadimmalis.airspace-companion",
@@ -396,10 +393,7 @@ enum ProjectAssetCatalog {
     }
 
     private static var customCityIconDirectory: URL {
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.temporaryDirectory
+        let base = CompanionStorage.directory(.applicationSupportDirectory, fallback: FileManager.default.temporaryDirectory)
         return base
             .appendingPathComponent("AirspaceCompanion", isDirectory: true)
             .appendingPathComponent("CityIcons", isDirectory: true)

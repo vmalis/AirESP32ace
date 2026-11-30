@@ -12,6 +12,14 @@ Every Tracker view and both sync transports use the prescribed endpoint cities, 
 
 The database is Mac-only, needs no extra provider requests, and does not change the eight-city Radar/Clock limit. Resolved names persist with the device's flight queue.
 
+The instrument and Mac preview share the same city-label fonts, including the accented characters in the bundled airport catalog. A label that must be shortened is clipped at a character boundary.
+
+## What time does a timetable mean?
+
+A dated provider timestamp with a UTC marker or explicit offset already identifies an instant. The app does not reinterpret it in the Mac’s time zone. A recurring AirLabs timetable, by contrast, may supply only two local clock readings. The app interprets the selected departure day at the origin airport and the arrival clock at the destination. This handles overnight trips and crossings of the international date line. If the airport zone cannot be identified, or a daylight-saving transition makes a local clock reading ambiguous or nonexistent, the app does not invent a time.
+
+A recurring timetable is not confirmation that a particular dated flight will operate. This release does not add FlightAware's long-range schedules endpoint. For far-future flights, a recurring timetable may be all that is available until a dated provider record appears.
+
 ## Countdown and updates
 
 - More than one hour before estimated departure (scheduled time as fallback), Tracker is countdown-only. Mac page controls, direct native preview requests, and Dock Details respect this gate. A delay can return the display to countdown-only.
@@ -21,16 +29,16 @@ The database is Mac-only, needs no extra provider requests, and does not change 
 - OpenSky supplies airborne positions and telemetry. Motion refreshes are considered every minute, subject to a shared per-board credit budget. Radar normally refreshes every 90 seconds and reserves credits while Tracker is requesting observations. HTTP 429 defers state requests. Flight identity and sample age are checked separately from radio contact age. FlightAware position fallback is limited to once per five minutes, including failed attempts; recovery of OpenSky does not reset that cooldown.
 - AirLabs is a schedule/enrichment fallback and can confirm completion after ETA. Route and departure-window matching are required; empty responses do not clear a valid flight.
 - During gaps, progress may be estimated from the latest position and ETA. Estimates are labeled, can be corrected by fresh coordinates, and cannot declare touchdown or reach 100%.
-- Arrived flights remain available for two hours unless the next prepared flight is due. Active flights retain priority. Days-old unconfirmed occurrences expire at the existing ETA-plus-24-hours cutoff.
+- Confirmed arrivals remain available for two hours unless the next prepared flight is due. An airborne flight retains priority. When the expected arrival window passes without a confirmed departure or arrival, the next eligible flight takes precedence; elapsed time alone never means “arrived.” If there is no next flight, Tracker can show that status is unconfirmed. A revised future departure keeps a delayed flight eligible; while online, the device can recheck an overdue occurrence without displacing updates for a live or due flight.
 
 Network work runs in the background data worker, never in rendering. Existing maps, aircraft artwork, route geometry, and shared digital-twin rendering are preserved. The Mac reads `/api/tracker` or `ASTTRACK:GET`; it does not automatically poll providers and push runtime snapshots. Manual discovery/refresh is available when preparing flights.
 
 ## USB firmware updates
 
-Firmware updates require USB-C; Wi-Fi supports normal autonomous operation and flight synchronization. **Update Firmware** preserves settings and content. **Set Up New Device** erases the board. With v0.1.5, pair the intended instrument over USB using **Pair This Mac** before using pinned HTTPS for wireless control. Radios and providers on the instrument work independently of the paired Mac.
+Firmware updates require USB-C; Wi-Fi supports normal autonomous operation and flight synchronization. **Update Firmware** preserves settings and content. **Set Up New Device** erases the board. Pair the intended instrument over USB using **Pair This Mac** before using pinned HTTPS for wireless control. Radios and providers on the instrument work independently of the paired Mac.
 
 Configuration, telemetry, asset transfers, and the installer share an exclusive USB lease. Flashing waits for active requests, owns the port through completion, and releases it on failure. Background polls cannot inject commands into esptool. The updater uses the supported ESP32-S3 watchdog reset so the application boots after writing.
 
 ## Verification
 
-The project includes XCTest coverage for city resolution, occurrence matching, countdown gates, rendering, provider handling and USB ownership; host Tracker/storage policy tests; and checks on the compiled ESP32 display stack frames. See the [v0.1.5 release notes](../release/v0.1.5-notes.txt) for measured hardware results and outstanding tests.
+The project includes XCTest coverage for city resolution, airport time zones, occurrence matching, countdown gates, rendering, provider handling and USB ownership; host Tracker/storage policy tests; and checks on the compiled ESP32 display stack frames. See the [v0.1.6 release notes](../release/v0.1.6-notes.txt) for hardware results and outstanding tests.

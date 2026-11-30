@@ -14,3 +14,15 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   "$tracker_root/firmware/airspace-instrument/tests/tracker_policy_test.c" \
   "$tracker_test_dir/cJSON.o" -lm -o "$tracker_test_dir/tracker_test"
 "$tracker_test_dir/tracker_test"
+# Test exact on-demand service adapter bodies; no ESP32 or real queue involved.
+receipt_main="$tracker_root/firmware/airspace-instrument/main"
+sed -n '/^static void route_asset_path(/,/^}/p' "$receipt_main/remote.c" > "$tracker_test_dir/receipt_path.inc"
+sed -n '/^bool app_remote_committed_slot_masks(/,/^}/p' "$receipt_main/remote.c" > "$tracker_test_dir/receipt_masks.inc"
+sed -n '/^cJSON \*app_tracker_snapshot(/,/^}/p' "$receipt_main/tracker.c" > "$tracker_test_dir/receipt_snapshot.inc"
+sed -n '/^static void usb_cancel_own_package(/,/^}/p' "$receipt_main/remote.c" > "$tracker_test_dir/receipt_cancel.inc"
+sed -n '/^    if (file_hash_matches(final_path, expected_size, expected_hash)) {/,/^    }/p' "$receipt_main/remote.c" > "$tracker_test_dir/receipt_cached_branch.inc"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"$receipt_main" -I"$tracker_json" -I"$tracker_test_dir" \
+  "$tracker_root/firmware/airspace-instrument/tests/tracker_receipt_test.c" \
+  "$tracker_test_dir/cJSON.o" -o "$tracker_test_dir/receipt_test"
+(cd "$tracker_test_dir" && ./receipt_test)

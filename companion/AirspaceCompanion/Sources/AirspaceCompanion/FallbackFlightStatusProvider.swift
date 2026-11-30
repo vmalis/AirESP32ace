@@ -910,10 +910,7 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
             headingDegrees: heading,
             verticalPhase: Self.verticalPhase(verticalRate),
             etaSummary: (actualArrival ?? estimatedArrival).map {
-                Self.shortTimeString(
-                    from: $0,
-                    timeZoneIdentifier: destination.timeZoneIdentifier
-                )
+                AirportTimetable.shortTime($0, zoneID: destination.timeZoneIdentifier)
             },
             elapsedSummary: Self.elapsedSummary(
                 departure: actualDeparture,
@@ -934,7 +931,8 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
             originTerminal: record.departureTerminal,
             originGate: record.departureGate,
             destinationTerminal: record.arrivalTerminal,
-            destinationGate: record.arrivalGate
+            destinationGate: record.arrivalGate,
+            scheduleTimeBasisVerified: true
         )
     }
 
@@ -1188,21 +1186,12 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
                       iata: arrivalIATA,
                       icao: Self.string(row["arr_icao"])
                   ),
-                  let departure = Self.localDate(
-                      selectedDate,
-                      clock: departureTime,
-                      timeZoneIdentifier: origin.timeZoneIdentifier
-                  ),
-                  var arrival = Self.localDate(
-                      selectedDate,
-                      clock: arrivalTime,
-                      timeZoneIdentifier: destination.timeZoneIdentifier
-                  )
+                  let (departure, arrival) = AirportTimetable.recurringLeg(
+                      day: selectedDate,
+                      departureClock: departureTime, originZone: origin.timeZoneIdentifier,
+                      arrivalClock: arrivalTime, destinationZone: destination.timeZoneIdentifier,
+                      durationMinutes: Self.double(row["duration"]))
             else { continue }
-
-            while arrival <= departure {
-                arrival = arrival.addingTimeInterval(24 * 3600)
-            }
             records.append(AirLabsFlightRecord(
                 routeObject: row,
                 departureScheduled: departure,
@@ -1245,36 +1234,6 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
         let codes = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
         let weekday = Calendar.current.component(.weekday, from: date)
         return codes[max(0, min(codes.count - 1, weekday - 1))]
-    }
-
-    private static func localDate(
-        _ selectedDate: Date,
-        clock: String,
-        timeZoneIdentifier: String?
-    ) -> Date? {
-        let pieces = clock.split(separator: ":")
-        guard pieces.count >= 2,
-              let hour = Int(pieces[0]),
-              let minute = Int(pieces[1])
-        else { return nil }
-        let requested = Calendar.current.dateComponents(
-            [.year, .month, .day],
-            from: selectedDate
-        )
-        var calendar = Calendar(identifier: .gregorian)
-        if let timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: timeZoneIdentifier) {
-            calendar.timeZone = timeZone
-        }
-        var components = DateComponents()
-        components.calendar = calendar
-        components.timeZone = calendar.timeZone
-        components.year = requested.year
-        components.month = requested.month
-        components.day = requested.day
-        components.hour = hour
-        components.minute = minute
-        return calendar.date(from: components)
     }
 
     private static func matchesRequestedFlight(
@@ -1320,22 +1279,7 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
         _ departure: Date,
         timeZoneIdentifier: String?
     ) -> Bool {
-        let requestedComponents = Calendar.current.dateComponents(
-            [.year, .month, .day],
-            from: requested
-        )
-        var departureCalendar = Calendar(identifier: .gregorian)
-        if let timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: timeZoneIdentifier) {
-            departureCalendar.timeZone = timeZone
-        }
-        let departureComponents = departureCalendar.dateComponents(
-            [.year, .month, .day],
-            from: departure
-        )
-        return requestedComponents.year == departureComponents.year &&
-            requestedComponents.month == departureComponents.month &&
-            requestedComponents.day == departureComponents.day
+        AirportTimetable.matchesDay(requested, departure: departure, originZone: timeZoneIdentifier)
     }
 
     private func fetchLiveFlight(
@@ -1629,22 +1573,7 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
         guard let selectedDate,
               let departure = record.departureScheduled ?? record.departureEstimated ?? record.departureActual
         else { return }
-        let selected = Calendar.current.dateComponents(
-            [.year, .month, .day],
-            from: selectedDate
-        )
-        var departureCalendar = Calendar(identifier: .gregorian)
-        if let identifier = origin.timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: identifier) {
-            departureCalendar.timeZone = timeZone
-        }
-        let actual = departureCalendar.dateComponents(
-            [.year, .month, .day],
-            from: departure
-        )
-        guard selected.year == actual.year,
-              selected.month == actual.month,
-              selected.day == actual.day
+        guard AirportTimetable.matchesDay(selectedDate, departure: departure, originZone: origin.timeZoneIdentifier)
         else {
             throw FlightProviderError.noLiveFlight(marketingNumber)
         }
@@ -1782,7 +1711,7 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
             parts.append("\(Int(round(progress * 100)))%")
         }
         if let arrival {
-            parts.append("ETA \(shortTimeString(from: arrival, timeZoneIdentifier: destinationTimeZone))")
+            parts.append("ETA \(AirportTimetable.shortTime(arrival, zoneID: destinationTimeZone))")
         }
         return parts.joined(separator: " · ")
     }
@@ -1844,20 +1773,6 @@ struct AirLabsOpenSkyFlightStatusProvider: FlightLegProviding {
         if arrived { return "Arrived" }
         guard let arrival else { return nil }
         return durationString(max(0, arrival.timeIntervalSince(now)))
-    }
-
-    private static func shortTimeString(
-        from date: Date,
-        timeZoneIdentifier: String?
-    ) -> String {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        if let timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: timeZoneIdentifier) {
-            formatter.timeZone = timeZone
-        }
-        return formatter.string(from: date)
     }
 
     private static func airlineName(iata: String) -> String {

@@ -1,0 +1,76 @@
+AirESP32ace v0.1.6 — delayed flights, airport time zones and city labels
+
+What changed
+
+- Tracker no longer lets a flight that never reported a departure hide the
+  next flight after its expected arrival window has passed. It does not
+  declare the old flight landed just because the clock advanced. A revised
+  future departure stays eligible, and a confirmed airborne flight still
+  takes priority. The instrument owns this handoff; the Mac can be closed.
+- A provider status such as “Arrived / Delayed” is recognized as an arrival,
+  not an outstanding delay. Marketed flight numbers can be matched to the
+  operating flight without giving up route and occurrence checks.
+- A dated provider timestamp with an explicit offset is already an instant.
+  Local-only timetables need a different treatment: the Mac now resolves
+  the departure and arrival in their respective airport time zones, even
+  for overnight and date-line routes. It will not guess a missing zone or
+  silently shift an ambiguous or nonexistent daylight-saving time.
+- Shared fonts cover the accented characters in the bundled airport city
+  catalog. The instrument and the Mac preview use the same glyphs, and
+  shortening a long city name no longer cuts a UTF-8 character in half.
+- The Radar renderer used to need a single 512 KiB display buffer even after
+  it had loaded the map. It now requests eight separate strips (at most
+  64 KiB each). This lets a map draw when enough memory is free in smaller
+  blocks. If a strip cannot be allocated, all partial allocations are freed.
+  Returning from ordinary Radar to the same Weather Radar frame also restores
+  the rain overlay instead of showing only the base map.
+
+Updating an existing instrument
+
+1. Quit the old companion. Unzip AirESP32ace-macOS.zip and copy the app to
+   Applications, replacing the old copy. It is an ad-hoc signed, non-notarized
+   Apple-silicon app for macOS 15 or later. No separate installer is needed.
+2. Connect the intended Waveshare ESP32-S3-Touch-AMOLED-1.75C using USB-C.
+   Choose Update Firmware, not Erase & Set Up. This replaces only the app
+   partition, preserves flights, settings and artwork, and checks the running
+   firmware after restart.
+3. If this Mac is not paired and you need Wi-Fi sync, choose Pair This Mac
+   over USB. Pairing another Mac replaces the previous wireless authorization.
+
+Verification and limits
+
+- The Mac test suite passed all 146 tests without skips. Firmware host tests
+  exercised Tracker and storage behavior. Accent coverage was checked against
+  the bundled airport catalog, and the shared renderer was exercised on Mac.
+- A sanitizer-assisted test limited each map allocation to 64 KiB, forced a
+  failure at each of the eight strips, and checked cleanup and retry. It
+  verified every image row, row padding and the shorter final strip.
+  With the same 64 KiB ceiling in a test build of the native renderer, a
+  framebuffer check found the expected map pixels on all 466 rows across two
+  revisions and after leaving and reopening Radar. A separate pixel check
+  caught the missing rain before the fix and verified the overlay after two
+  round trips between the two Radar screens.
+- A provisioned instrument retained its settings and all four queued flights
+  after the application-only update. It completed three automated screen
+  cycles without restarting and reported a drawn map on all nine returns to
+  Radar. The largest available block of external RAM measured as low as
+  328 KiB during the test. These were device-reported results; the pixel
+  comparisons above were performed on the Mac renderer.
+- Temporary in-memory flight scenarios checked overdue handoff and genuine
+  delays on the instrument without replacing the saved queue.
+- This release does not add FlightAware’s long-range schedules endpoint.
+  Far-future results can still come from a recurring AirLabs timetable; that
+  is not confirmation of service or delay on the chosen date. Live status
+  depends on network access and a matching provider record.
+- A continuous 48–72-hour Dock run, an established Wi-Fi link dropping and
+  rejoining, and an install on a second clean physical Apple-silicon Mac
+  remain unverified. An application update is not a filesystem recovery tool.
+
+Downloads
+
+- AirESP32ace-macOS.zip: companion app including matching firmware and tools.
+- AirESP32ace_291126_v04.bin: application-only firmware, flash offset 0x10000.
+- bootloader.bin and partition-table.bin: first installation/recovery only.
+- AirESP32ace_v0.1.6_SHA256SUMS.txt: SHA-256 checksums for the four downloads.
+
+Earlier releases, including v0.1.5, remain available.

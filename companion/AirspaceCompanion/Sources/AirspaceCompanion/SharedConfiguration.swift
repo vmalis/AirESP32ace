@@ -255,10 +255,7 @@ struct SharedConfiguration: Codable, Equatable, Sendable {
 
 enum SharedConfigurationStore {
     static var fileURL: URL {
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.temporaryDirectory
+        let base = CompanionStorage.directory(.applicationSupportDirectory, fallback: FileManager.default.temporaryDirectory)
         return base
             .appendingPathComponent(
                 "AirspaceCompanion",

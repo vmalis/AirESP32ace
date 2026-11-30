@@ -36,6 +36,9 @@
 #include "lvgl.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "aircraft_icons.h"
+#include "city_text.h"
+LV_FONT_DECLARE(airspace_city_12)
+LV_FONT_DECLARE(airspace_city_14)
 #include "aircraft_type_registry.h"
 #include "api_logos.h"
 #include "app_config.h"
@@ -47,6 +50,7 @@
 #include "locations.h"
 #include "preset_time.h"
 #include "menu_icons.h"
+#include "map_tiles.h"
 #include "muller_clock_fonts.h"
 #include "nasalization_font.h"
 #include "network.h"
@@ -89,9 +93,8 @@
 #define RADAR_LOCATION_BUTTON_COUNT 8
 #define RADAR_MENU_PAGE_COUNT 4
 #define RADAR_ACCENT_BUTTON_COUNT APP_ACCENT_COUNT
-#define MAP_TILE_HEIGHT 64
-#define MAP_TILE_COUNT ((SCREEN_SIZE + MAP_TILE_HEIGHT - 1) / MAP_TILE_HEIGHT)
-#define MAP_TILE_STRIDE_BYTES 1024
+_Static_assert(SCREEN_SIZE == MAP_TILE_PIXELS && APP_REMOTE_MAP_WIDTH == MAP_TILE_PIXELS &&
+               APP_REMOTE_MAP_HEIGHT == MAP_TILE_PIXELS, "Map geometry differs from tile layout");
 #define MAP_KIND_ROUTE 1
 #define MAP_KIND_RADAR_BASE 16
 #define MAP_KIND_WEATHER_BASE 32
@@ -540,7 +543,7 @@ static uint32_t remote_map_revision_seen;
 static uint32_t remote_radar_map_revision_seen;
 static uint32_t padded_map_revision_seen;
 static uint8_t padded_map_kind_seen;
-static uint8_t *padded_map_buffer;
+static map_tiles_t padded_map_tiles;
 static app_data_status_t *weather_data_snapshot;
 static lv_image_dsc_t weather_city_icon_image;
 static uint32_t weather_composite_overlay_revision_seen = UINT32_MAX;
@@ -4061,38 +4064,27 @@ static void tracked_attach_aircraft_identity(
     }
 }
 
-static const uint8_t *prepare_padded_map_tiles(uint8_t map_kind, size_t map_len, const uint8_t *map, uint32_t revision)
+static void *allocate_map_tile(size_t size)
+{
+    return heap_caps_aligned_alloc(128, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+static map_tiles_t *prepare_padded_map_tiles(uint8_t map_kind, size_t map_len, const uint8_t *map, uint32_t revision)
 {
     if (map == NULL || map_len != APP_REMOTE_MAP_BYTES) {
         return NULL;
     }
 
-    const size_t padded_bytes = MAP_TILE_COUNT * MAP_TILE_HEIGHT * MAP_TILE_STRIDE_BYTES;
-    if (padded_map_buffer == NULL) {
-        padded_map_buffer = (uint8_t *)heap_caps_aligned_alloc(
-            128,
-            padded_bytes,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
-        );
-        if (padded_map_buffer == NULL) {
-            ESP_LOGW(TAG, "No PSRAM for padded map copy");
-            return NULL;
-        }
+    if (!map_tiles_acquire(&padded_map_tiles, allocate_map_tile, heap_caps_free)) {
+        ESP_LOGW(TAG, "No PSRAM for map tiles");
+        return NULL;
     }
 
     if (padded_map_revision_seen != revision || padded_map_kind_seen != map_kind) {
-        const size_t row_bytes = APP_REMOTE_MAP_WIDTH * 2;
-        for (int y = 0; y < APP_REMOTE_MAP_HEIGHT; y++) {
-            uint8_t *dst = padded_map_buffer + (size_t)y * MAP_TILE_STRIDE_BYTES;
-            const uint8_t *src = map + (size_t)y * row_bytes;
-            memcpy(dst, src, row_bytes);
-            memset(dst + row_bytes, 0, MAP_TILE_STRIDE_BYTES - row_bytes);
-        }
-
-        const int padded_rows = MAP_TILE_COUNT * MAP_TILE_HEIGHT;
-        for (int y = APP_REMOTE_MAP_HEIGHT; y < padded_rows; y++) {
-            memset(padded_map_buffer + (size_t)y * MAP_TILE_STRIDE_BYTES, 0, MAP_TILE_STRIDE_BYTES);
-        }
+        map_tiles_copy_rgb565(&padded_map_tiles, map);
+        /* These tiles now contain plain geography, even if the same Weather
+         * frame was composited before a trip through Radar or Tracker. */
+        weather_composite_frame_index_seen = -1;
 
         padded_map_revision_seen = revision;
         padded_map_kind_seen = map_kind;
@@ -4100,10 +4092,10 @@ static const uint8_t *prepare_padded_map_tiles(uint8_t map_kind, size_t map_len,
                  (unsigned)map_kind, (unsigned long)revision, MAP_TILE_STRIDE_BYTES);
     }
 
-    return padded_map_buffer;
+    return &padded_map_tiles;
 }
 
-static void draw_pushed_map_tiles(const uint8_t *map)
+static void draw_pushed_map_tiles(const map_tiles_t *map)
 {
     for (int tile = 0; tile < MAP_TILE_COUNT; tile++) {
         const int y = tile * MAP_TILE_HEIGHT;
@@ -4123,7 +4115,7 @@ static void draw_pushed_map_tiles(const uint8_t *map)
         tile_dsc->header.h = tile_h;
         tile_dsc->header.stride = MAP_TILE_STRIDE_BYTES;
         tile_dsc->data_size = tile_h * MAP_TILE_STRIDE_BYTES;
-        tile_dsc->data = map + (size_t)y * MAP_TILE_STRIDE_BYTES;
+        tile_dsc->data = map->tile[tile];
 
         lv_obj_t *img = lv_image_create(screen_root);
         lv_image_set_src(img, tile_dsc);
@@ -5791,16 +5783,16 @@ static void render_radar(void)
     );
     const uint8_t radar_map_kind = (uint8_t)(MAP_KIND_RADAR_BASE + radar_map_index);
     const bool source_loaded = radar_map != NULL && radar_map_len == APP_REMOTE_MAP_BYTES;
-    radar_map = prepare_padded_map_tiles(radar_map_kind, radar_map_len, radar_map, radar_map_revision);
+    const map_tiles_t *tiles = prepare_padded_map_tiles(radar_map_kind, radar_map_len, radar_map, radar_map_revision);
 
     draw_shell();
 
-    if (radar_map != NULL) {
-        draw_pushed_map_tiles(radar_map);
+    if (tiles != NULL) {
+        draw_pushed_map_tiles(tiles);
     } else {
         soft_blob(screen_root, 232, 224, 230, lv_color_hex(0x1a1a1a), (lv_opa_t)18);
     }
-    atomic_store(&radar_background_result, radar_map != NULL ? 3U : source_loaded ? 2U : 1U);
+    atomic_store(&radar_background_result, tiles != NULL ? 3U : source_loaded ? 2U : 1U);
 
     ring(screen_root, 454, lv_color_hex(0x1c241d), 1, (lv_opa_t)70);
     ring(screen_root, 340, lv_color_hex(0x243025), 1, (lv_opa_t)86);
@@ -5974,11 +5966,13 @@ static void tracked_endpoint_text(lv_obj_t *parent,
                                   int width,
                                   lv_text_align_t align)
 {
-    char city_fallback[24] = {0};
+    char city_fallback[sizeof(((app_remote_status_t *)0)->tracked_flight_origin_city)] = {0};
     if ((city == NULL || city[0] == '\0' || (code && !strcasecmp(city, code))) &&
         app_data_get_airport_city(code, city_fallback, sizeof(city_fallback))) {
         city = city_fallback;
     }
+    app_city_copy_utf8(city_fallback, sizeof(city_fallback), city);
+    city = city_fallback;
     lv_obj_t *code_label = label_box(
         parent,
         code != NULL && code[0] != '\0' ? code : "-",
@@ -5997,7 +5991,7 @@ static void tracked_endpoint_text(lv_obj_t *parent,
         lv_obj_t *city_label = label_box(
             parent,
             city,
-            &lv_font_montserrat_12,
+            &airspace_city_12,
             lv_color_hex(0x858f89),
             LV_ALIGN_TOP_LEFT,
             0,
@@ -6017,11 +6011,13 @@ static void tracked_preflight_endpoint_text(lv_obj_t *parent,
                                             const char *city,
                                             int center_x)
 {
-    char city_fallback[24] = {0};
+    char city_fallback[sizeof(((app_remote_status_t *)0)->tracked_flight_origin_city)] = {0};
     if ((city == NULL || city[0] == '\0' || (code && !strcasecmp(city, code))) &&
         app_data_get_airport_city(code, city_fallback, sizeof(city_fallback))) {
         city = city_fallback;
     }
+    app_city_copy_utf8(city_fallback, sizeof(city_fallback), city);
+    city = city_fallback;
     const int width = 132;
     const int x = center_x - width / 2;
     lv_obj_t *code_label = label_box(
@@ -6043,7 +6039,7 @@ static void tracked_preflight_endpoint_text(lv_obj_t *parent,
         lv_obj_t *city_label = label_box(
             parent,
             city,
-            &lv_font_montserrat_14,
+            &airspace_city_14,
             lv_color_hex(0x929d96),
             LV_ALIGN_TOP_LEFT,
             0,
@@ -8784,15 +8780,15 @@ static void render_tracked_no_scheduled_flight(void)
         &map_len,
         &map_revision,
         &map_index);
-    map = prepare_padded_map_tiles(
+    const map_tiles_t *tiles = prepare_padded_map_tiles(
         (uint8_t)(MAP_KIND_RADAR_BASE + map_index),
         map_len,
         map,
         map_revision);
 
     draw_shell();
-    if (map != NULL) {
-        draw_pushed_map_tiles(map);
+    if (tiles != NULL) {
+        draw_pushed_map_tiles(tiles);
     }
     lv_obj_t *shade = card(
         screen_root,
@@ -8901,8 +8897,11 @@ static void tracked_draw_scheduled_countdown(
         return;
     }
     if (remote->tracked_flight_estimated_departure_unix <= now) {
-        tracked_centered_label(screen_root, "AWAITING DEPARTURE", &lv_font_montserrat_20,
+        tracked_centered_label(screen_root, "DEPARTURE UNCONFIRMED", &lv_font_montserrat_20,
                                lv_color_hex(0xffb000), 33, 231, 400);
+        if (remote->tracked_flight_delayed)
+            tracked_centered_label(screen_root, "Last reported: delayed", &lv_font_montserrat_14,
+                                   lv_color_hex(0xadb8af), 33, 268, 400);
         tracked_draw_static_gate_sign(screen_root, CX, 310, true,
             remote->tracked_flight_origin_terminal, remote->tracked_flight_origin_gate);
         return;
@@ -8976,15 +8975,15 @@ static void render_tracked_flight_snapshot(app_remote_status_t *remote)
         route_view_index,
         &map_len,
         &map_revision);
-    map = prepare_padded_map_tiles(
+    const map_tiles_t *tiles = prepare_padded_map_tiles(
         (uint8_t)(MAP_KIND_ROUTE + route_view_index),
         map_len,
         map,
         map_revision);
 
     draw_shell();
-    if (map != NULL) {
-        draw_pushed_map_tiles(map);
+    if (tiles != NULL) {
+        draw_pushed_map_tiles(tiles);
     } else {
         label(
             screen_root,
@@ -9828,7 +9827,7 @@ static uint16_t weather_blend_rgb565(uint16_t background,
     return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
-static const uint8_t *compose_weather_radar(uint8_t *base_map,
+static map_tiles_t *compose_weather_radar(map_tiles_t *base_map,
                                             const uint8_t *overlay,
                                             size_t overlay_len,
                                             uint32_t overlay_revision,
@@ -9872,7 +9871,7 @@ static const uint8_t *compose_weather_radar(uint8_t *base_map,
             : 100;
     for (int y = 0; y < SCREEN_SIZE; y++) {
         uint8_t *destination =
-            base_map + (size_t)y * MAP_TILE_STRIDE_BYTES;
+            map_tiles_row(base_map, y);
         const int source_y = source_margin + y / 2 - motion_y;
         if (source_y < 0 ||
             source_y >= APP_WEATHER_RADAR_OVERLAY_SIZE) {
@@ -10161,7 +10160,7 @@ static void render_weather(void)
             weather_composite_map_index_seen = -1;
             weather_composite_frame_index_seen = -1;
         }
-        map = prepare_padded_map_tiles(
+        map_tiles_t *tiles = prepare_padded_map_tiles(
             (uint8_t)(MAP_KIND_WEATHER_BASE + map_index),
             map_len,
             map,
@@ -10169,9 +10168,9 @@ static void render_weather(void)
         );
 
         draw_shell();
-        const uint8_t *composite =
+        const map_tiles_t *composite =
             compose_weather_radar(
-                (uint8_t *)map,
+                tiles,
                 overlay,
                 overlay_len,
                 overlay_revision,
@@ -20415,18 +20414,18 @@ static void detail_draw_route(const app_aircraft_t *aircraft,
         aircraft != NULL && aircraft->route_valid ? aircraft->origin_iata : "-";
     const char *destination =
         aircraft != NULL && aircraft->route_valid ? aircraft->destination_iata : "-";
-    char origin_city_text[24] = {0};
-    char destination_city_text[24] = {0};
+    char origin_city_text[sizeof(((app_remote_status_t *)0)->tracked_flight_origin_city)] = {0};
+    char destination_city_text[sizeof(((app_remote_status_t *)0)->tracked_flight_destination_city)] = {0};
     if (aircraft != NULL && aircraft->route_valid) {
         if (origin_city != NULL && origin_city[0] != '\0') {
-            snprintf(origin_city_text, sizeof(origin_city_text), "%s", origin_city);
+            app_city_copy_utf8(origin_city_text, sizeof(origin_city_text), origin_city);
         } else {
             app_data_get_airport_city(aircraft->origin_iata,
                                   origin_city_text,
                                   sizeof(origin_city_text));
         }
         if (destination_city != NULL && destination_city[0] != '\0') {
-            snprintf(destination_city_text, sizeof(destination_city_text), "%s", destination_city);
+            app_city_copy_utf8(destination_city_text, sizeof(destination_city_text), destination_city);
         } else {
             app_data_get_airport_city(aircraft->destination_iata,
                                   destination_city_text,
@@ -20450,7 +20449,7 @@ static void detail_draw_route(const app_aircraft_t *aircraft,
     if (origin_city_text[0] != '\0') {
         lv_obj_t *origin_city = detail_centered_label(screen_root,
                                                        origin_city_text,
-                                                       &lv_font_montserrat_12,
+                                                       &airspace_city_12,
                                                        lv_color_hex(0x8f9892),
                                                        0,
                                                        257,
@@ -20460,7 +20459,7 @@ static void detail_draw_route(const app_aircraft_t *aircraft,
     if (destination_city_text[0] != '\0') {
         lv_obj_t *destination_city = detail_centered_label(screen_root,
                                                             destination_city_text,
-                                                            &lv_font_montserrat_12,
+                                                            &airspace_city_12,
                                                             lv_color_hex(0x8f9892),
                                                             350,
                                                             257,
@@ -21229,14 +21228,13 @@ static void prepare_generated_scene(void)
      * their aligned full-screen copy here can starve ISS artwork while the
      * weather worker replaces its cached radar pack. Drop descriptors only
      * after the old object tree is gone; the next map render rebuilds them. */
-    if (target != GENERATED_SCENE_NONE && padded_map_buffer != NULL) {
+    if (target != GENERATED_SCENE_NONE && padded_map_tiles.tile[0] != NULL) {
         for (int tile = 0; tile < MAP_TILE_COUNT; tile++) {
             lv_image_cache_drop(&pushed_map_tiles[tile]);
             memset(&pushed_map_tiles[tile], 0, sizeof(pushed_map_tiles[tile]));
             pushed_map_tile_objects[tile] = NULL;
         }
-        heap_caps_free(padded_map_buffer);
-        padded_map_buffer = NULL;
+        map_tiles_release(&padded_map_tiles, heap_caps_free);
         padded_map_revision_seen = UINT32_MAX;
         padded_map_kind_seen = UINT8_MAX;
         weather_composite_overlay_revision_seen = UINT32_MAX;
@@ -22605,16 +22603,21 @@ static bool update_weather_radar_in_place(
         return false;
     }
 
-    padded_map_revision_seen = UINT32_MAX;
-    map = prepare_padded_map_tiles(
+    if (weather_composite_overlay_revision_seen != overlay_revision ||
+        weather_composite_map_revision_seen != map_revision ||
+        weather_composite_map_index_seen != map_index ||
+        weather_composite_frame_index_seen != frame_index) {
+        padded_map_revision_seen = UINT32_MAX;
+    }
+    map_tiles_t *tiles = prepare_padded_map_tiles(
         (uint8_t)(MAP_KIND_WEATHER_BASE +
                   map_index),
         map_len,
         map,
         map_revision);
-    const uint8_t *composite =
+    const map_tiles_t *composite =
         compose_weather_radar(
-            (uint8_t *)map,
+            tiles,
             overlay,
             overlay_len,
             overlay_revision,

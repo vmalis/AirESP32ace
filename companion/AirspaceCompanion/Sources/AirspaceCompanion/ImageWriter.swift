@@ -200,8 +200,7 @@ enum ImageWriter {
     }
 
     private static func outputDirectory() throws -> URL {
-        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
+        let pictures = CompanionStorage.directory(.picturesDirectory, fallback: FileManager.default.homeDirectoryForCurrentUser)
         let directory = pictures.appendingPathComponent("AirspaceInstrument", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory

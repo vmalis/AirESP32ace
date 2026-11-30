@@ -6,6 +6,8 @@ idf_component_register(
         "app_config.c"
         "api_logos.c"
         "aircraft_icons.c"
+        "airspace_city_12.c"
+        "airspace_city_14.c"
         "aircraft_type_registry.c"
         "artwork_upload.c"
         "cargo_logos.c"
@@ -68,7 +70,7 @@ set_source_files_properties("remote_state.c" PROPERTIES
 
 # Keep display/animation code performance-optimized. These files spend their
 # time waiting on I/O; optimize their control paths for scarce factory flash.
-set_source_files_properties("remote.c" "network.c" "tracker.c" "launches.c"
+set_source_files_properties("remote.c" "network.c" "data.c" "tracker.c" "launches.c"
     "tracker_policy.c" "launch_policy.c" "app_config.c" "artwork_upload.c" PROPERTIES COMPILE_OPTIONS "-Os")
 
 target_link_options(

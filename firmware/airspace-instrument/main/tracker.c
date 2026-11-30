@@ -3,6 +3,7 @@
 
 #include "tracker.h"
 #include "tracker_storage.h"
+#include "tracker_receipt.h"
 #include "app_config.h"
 #include "data.h"
 #include "esp_heap_caps.h"
@@ -444,7 +445,7 @@ static bool motion(app_tracker_flight_t *f, int64_t now)
     }
     return false;
 }
-void app_tracker_tick(void)
+void app_tracker_tick(bool online)
 {
     if (!store || !ready)
         return;
@@ -468,22 +469,14 @@ void app_tracker_tick(void)
         app_tracker_reconcile(&store->flights[i], now);
     store->active = app_tracker_select(store->flights, store->count, store->active, now);
     publish();
-    int index = store->active;
+    int index = online ? app_tracker_poll_slot(store->flights, store->count, store->active, now) : -1;
     if (index < 0) {
         xSemaphoreGive(mutex);
         return;
     }
-    /* A retained arrival/cancellation is presentation only; continue polling
-     * the *next* prescription at its normal sparse schedule cadence. */
     if (app_tracker_terminal(&store->flights[index])) {
-        int next = -1;
-        for (unsigned i = 0; i < store->count; i++) {
-            if (!store->flights[i].display.tracked_flight_valid || app_tracker_terminal(&store->flights[i])) continue;
-            if (next < 0 || store->flights[i].scheduled_departure < store->flights[next].scheduled_departure)
-                next = (int)i;
-        }
-        if (next < 0) { xSemaphoreGive(mutex); return; }
-        index = next;
+        xSemaphoreGive(mutex);
+        return;
     }
     app_tracker_flight_t f = store->flights[index];
     uint32_t started_generation = generation;
@@ -497,10 +490,7 @@ void app_tracker_tick(void)
             f.checked_unix = time(NULL);
         changed = true;
     }
-    int64_t effective_departure = f.display.tracked_flight_estimated_departure_unix;
-    if (!effective_departure) effective_departure = f.scheduled_departure;
-    bool near_departure = app_tracker_airborne(&f) || now >= effective_departure - 600;
-    if (!app_tracker_terminal(&f) && !app_tracker_diverted(&f) && near_departure && now >= f.next_motion) {
+    if (app_tracker_motion_due(&f, now)) {
         f.next_motion = now + 60;
         int64_t prior_contact = f.contact_unix, prior_position = f.position_unix;
         bool ok = cfg.opensky_enabled && motion(&f, now);
@@ -549,15 +539,35 @@ void app_tracker_tick(void)
 cJSON *app_tracker_snapshot(void)
 {
     cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
     cJSON_AddBoolToObject(root, "deviceTrackingSupported", true);
     cJSON_AddNumberToObject(root, "deviceUnix", (double)time(NULL));
-    if (!store || !mutex)
-        return root;
+    if (!store || !mutex) { cJSON_Delete(root); return NULL; }
+    app_receipt_slot_t slots[APP_TRACKER_SLOTS];
     xSemaphoreTake(mutex, portMAX_DELAY);
-    cJSON_AddNumberToObject(root, "preparedFlightCount", store->count);
+    const unsigned count=store->count;
+    const uint32_t revision=generation, banks=store->asset_generation;
+    const int active=store->active;
+    if (!ready || count>APP_TRACKER_SLOTS || active>=((int)count) ||
+        !cJSON_AddNumberToObject(root,"queueRevision",revision) ||
+        !cJSON_AddNumberToObject(root,"assetGeneration",banks) ||
+        !cJSON_AddNumberToObject(root,"preparedFlightCount",count)) {
+        xSemaphoreGive(mutex); cJSON_Delete(root); return NULL;
+    }
+    for (unsigned i=0;i<count;i++) {
+        const app_tracker_flight_t *f=&store->flights[i];
+        slots[i].slot=f->display.tracked_flight_slot;
+        memcpy(slots[i].plan_id,f->plan_id,sizeof(slots[i].plan_id));
+        memcpy(slots[i].number,f->display.tracked_flight_number,sizeof(slots[i].number));
+        slots[i].plan_id[sizeof(slots[i].plan_id)-1]=0;
+        slots[i].number[sizeof(slots[i].number)-1]=0;
+    }
     if (store->active >= 0) {
         app_tracker_flight_t *f = &store->flights[store->active];
         app_remote_status_t *d = &f->display;
+        if (!cJSON_AddNumberToObject(root,"deviceSlot",d->tracked_flight_slot)) {
+            xSemaphoreGive(mutex); cJSON_Delete(root); return NULL;
+        }
         cJSON_AddStringToObject(root, "planId", f->plan_id);
         cJSON_AddStringToObject(root, "flightNumber", d->tracked_flight_number);
         cJSON_AddStringToObject(root, "origin", d->tracked_flight_origin);
@@ -590,5 +600,14 @@ cJSON *app_tracker_snapshot(void)
         cJSON_AddStringToObject(root, "destinationGate", d->tracked_flight_destination_gate);
     }
     xSemaphoreGive(mutex);
+    /* Only requested by a transport, never by LVGL. No filesystem I/O
+     * while the tracker lock is held; reject a queue swap during the scan. */
+    cJSON *receipt=app_receipt_slots(slots,count,banks,app_remote_committed_slot_masks);
+    xSemaphoreTake(mutex,portMAX_DELAY);
+    bool stable=ready && generation==revision && store->asset_generation==banks && store->active==active;
+    xSemaphoreGive(mutex);
+    if (!receipt || !stable || !cJSON_AddItemToObject(root,"preparedSlots",receipt)) {
+        cJSON_Delete(receipt); cJSON_Delete(root); return NULL;
+    }
     return root;
 }

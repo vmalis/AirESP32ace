@@ -770,7 +770,6 @@ final class FallbackFlightStatusProviderTests: XCTestCase {
                         "lat": 36.1263,
                         "lng": -86.6774,
                         "city": "Nashville",
-                        "timezone": "America/Chicago",
                         "country_code": "US",
                     ],
                     "SAT": [
@@ -779,7 +778,6 @@ final class FallbackFlightStatusProviderTests: XCTestCase {
                         "lat": 29.5337,
                         "lng": -98.4698,
                         "city": "San Antonio",
-                        "timezone": "America/Chicago",
                         "country_code": "US",
                     ],
                     "DEN": [
@@ -837,6 +835,9 @@ final class FallbackFlightStatusProviderTests: XCTestCase {
         XCTAssertEqual(tracked.origin.code, "SJC")
         XCTAssertEqual(tracked.destination.code, "BNA")
         XCTAssertEqual(tracked.dataSourceSummary, "AirLabs fallback")
+        XCTAssertEqual(tracked.estimatedArrival, ISO8601DateFormatter().date(from: "2026-08-14T18:20:00Z"))
+        let central = try XCTUnwrap(legs.first(where: { $0.originCode == "SAT" }))
+        XCTAssertEqual(central.scheduledDeparture, ISO8601DateFormatter().date(from: "2026-08-14T23:30:00Z"))
     }
 
     private static func jsonResponse(

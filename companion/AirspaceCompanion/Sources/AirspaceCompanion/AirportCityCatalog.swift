@@ -26,6 +26,21 @@ enum AirportCityCatalog {
         verifiedEntry(for: airport)?.city
     }
 
+    private static let zones: [String: String] = {
+        guard let url = AppResources.bundle.url(forResource: "AirportTimeZones", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let records = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return records
+    }()
+
+    static func timeZone(for airport: Airport) -> String? {
+        guard verifiedEntry(for: airport) != nil,
+              let identifier = zones[airport.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()],
+              TimeZone(identifier: identifier) != nil else { return nil }
+        return identifier
+    }
+
     private static let flagCountries = Set(Locale.Region.isoRegions.map(\.identifier))
         .filter { $0.utf8.count == 2 && $0 != "ZZ" && $0 != "XX" }.union(["XK"])
 

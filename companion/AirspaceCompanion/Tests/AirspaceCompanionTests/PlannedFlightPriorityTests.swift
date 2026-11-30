@@ -29,9 +29,9 @@ final class PlannedFlightPriorityTests: XCTestCase {
         )
     }
 
-    func testCurrentFlightRemainsSelectedAfterEstimatedArrivalPasses() {
+    func testConfirmedAirborneFlightRemainsSelectedAfterEstimatedArrivalPasses() {
         let now = Date(timeIntervalSince1970: 2_000_000)
-        let staleActive = plan(
+        var staleActive = plan(
             "YP111",
             departure: now.addingTimeInterval(-12 * 3600),
             arrival: now.addingTimeInterval(-30 * 60)
@@ -41,6 +41,7 @@ final class PlannedFlightPriorityTests: XCTestCase {
             departure: now.addingTimeInterval(-10 * 60),
             arrival: now.addingTimeInterval(10 * 3600)
         )
+        staleActive.actualDeparture = staleActive.scheduledDeparture
 
         XCTAssertEqual(
             PlannedFlightPriority.select(
@@ -50,6 +51,37 @@ final class PlannedFlightPriorityTests: XCTestCase {
             )?.id,
             staleActive.id
         )
+    }
+
+    func testMissedDepartureYieldsWithoutInventingArrivalButRevisedDelayRemainsEligible() {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        var missed = plan("XX101", departure: now.addingTimeInterval(-5_400),
+                          arrival: now.addingTimeInterval(-600))
+        let next = plan("XX202", departure: now.addingTimeInterval(3_000),
+                        arrival: now.addingTimeInterval(8_000))
+        XCTAssertEqual(PlannedFlightPriority.select(from: [missed,next], currentPlanID: missed.id, at: now)?.id, next.id)
+        XCTAssertFalse(missed.isTerminal)
+        XCTAssertEqual(PlannedFlightPriority.select(from:[missed], at:now)?.id, missed.id)
+        XCTAssertNil(PlannedFlightPriority.select(from:[missed], at:now.addingTimeInterval(7_200)))
+        missed.estimatedDeparture = now.addingTimeInterval(900)
+        missed.statusSummary = "Delayed"
+        XCTAssertEqual(PlannedFlightPriority.select(from:[missed,next],at:now)?.id, missed.id)
+        missed.estimatedArrival = nil
+        XCTAssertNil(PlannedFlightPriority.select(from:[missed],at:now.addingTimeInterval(900+14_400)))
+    }
+
+    func testOnlyLeadingOperationalStatusConfirmsFlightLifecycle() {
+        XCTAssertEqual(FlightLifecycleText.phase("Arrived / Delayed"), "arrived")
+        XCTAssertEqual(FlightLifecycleText.phase("En Route (Delayed)"), "enroute")
+        XCTAssertNil(FlightLifecycleText.phase("Expected arrival delayed"))
+        XCTAssertNil(FlightLifecycleText.phase("Not yet landed"))
+        let now = Date()
+        var pending = trackedFlight(status: "Scheduled / Delayed", progress: 0,
+                                    departure: now.addingTimeInterval(-1_200), arrival: now.addingTimeInterval(2_400))
+        pending.scheduledDeparture = pending.actualDeparture
+        pending.actualDeparture = nil
+        XCTAssertEqual(pending.trackerNotice(at: now), "Delayed · departure unconfirmed")
+        XCTAssertEqual(pending.journeyPhase(at: now), "preflight")
     }
 
     func testDaysOldUnfinishedFlightCannotBlockNextFlight() {

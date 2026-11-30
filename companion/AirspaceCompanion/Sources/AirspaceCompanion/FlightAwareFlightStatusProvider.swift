@@ -359,22 +359,7 @@ struct FlightAwareFlightStatusProvider:
         selectedDate: Date,
         timeZoneIdentifier: String?
     ) -> Bool {
-        let requested = Calendar.current.dateComponents(
-            [.year, .month, .day],
-            from: selectedDate
-        )
-        var calendar = Calendar(identifier: .gregorian)
-        if let timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: timeZoneIdentifier) {
-            calendar.timeZone = timeZone
-        }
-        let actual = calendar.dateComponents(
-            [.year, .month, .day],
-            from: departure
-        )
-        return requested.year == actual.year &&
-            requested.month == actual.month &&
-            requested.day == actual.day
+        AirportTimetable.matchesDay(selectedDate, departure: departure, originZone: timeZoneIdentifier)
     }
 
     private static func normalizedIdentifier(_ value: String) -> String {
@@ -403,10 +388,6 @@ struct FlightAwareFlightStatusProvider:
         if flight.arrivedDate != nil {
             return "Arrived"
         }
-        if flight.departedDate != nil {
-            return "En Route"
-        }
-
         let raw = flight.status?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalized = raw.lowercased()
@@ -414,17 +395,18 @@ struct FlightAwareFlightStatusProvider:
         let departureHasStarted = flight.bestDepartureDate.map {
             $0 <= tolerance
         } ?? false
-        if normalized.contains("arriv") || normalized.contains("landed") {
+        let phase = FlightLifecycleText.phase(raw)
+        if phase == "cancelled" { return "Cancelled" }
+        if phase == "diverted" { return "Diverted" }
+        if phase == "arrived" {
             // A terminal provider state is authoritative once this occurrence
             // could actually have departed. Reused flight numbers can expose
             // yesterday's "Arrived" status on a genuinely future leg, so do
             // not let the status string alone complete that future flight.
             return departureHasStarted ? "Arrived" : "Scheduled"
         }
-        if normalized.contains("en route") ||
-            normalized.contains("enroute") ||
-            normalized.contains("airborne") ||
-            normalized == "active" {
+        if flight.departedDate != nil { return "En Route" }
+        if phase == "enroute" {
             return departureHasStarted ? "En Route" : "Scheduled"
         }
         if normalized.contains("delay") {
@@ -442,22 +424,7 @@ struct FlightAwareFlightStatusProvider:
         guard let selectedDate,
               let departure = flight.bestDepartureDate
         else { return }
-        let selected = Calendar.current.dateComponents(
-            [.year, .month, .day],
-            from: selectedDate
-        )
-        var originCalendar = Calendar(identifier: .gregorian)
-        if let identifier = origin.timeZoneIdentifier,
-           let timeZone = TimeZone(identifier: identifier) {
-            originCalendar.timeZone = timeZone
-        }
-        let actual = originCalendar.dateComponents(
-            [.year, .month, .day],
-            from: departure
-        )
-        guard selected.year == actual.year,
-              selected.month == actual.month,
-              selected.day == actual.day
+        guard AirportTimetable.matchesDay(selectedDate, departure: departure, originZone: origin.timeZoneIdentifier)
         else {
             throw FlightProviderError.noLiveFlight(marketingNumber)
         }
@@ -643,7 +610,7 @@ struct FlightAwareFlightStatusProvider:
             destination: destination
         )
 
-        let liveSummary = liveStatusSummary(for: flight, status: status, progress: progress)
+        let liveSummary = liveStatusSummary(for: flight, status: status, progress: progress, destination: destination)
         let aircraft = AircraftTypeCatalog.resolve(flight.aircraftType)
         let routeDistanceKilometers = flight.routeDistance.map {
             Int(round(Double($0) * 1.852))
@@ -681,7 +648,7 @@ struct FlightAwareFlightStatusProvider:
                 ? "landed"
                 : Self.verticalPhase(position?.altitudeChange),
             etaSummary: (flight.arrivedDate ?? flight.bestArrivalDate).map {
-                Self.shortTimeString(from: $0)
+                AirportTimetable.shortTime($0, zoneID: destination.timeZoneIdentifier)
             },
             elapsedSummary: elapsedSummary(for: flight),
             remainingSummary: isArrived ? "0m" : remainingSummary(for: flight),
@@ -921,7 +888,7 @@ struct FlightAwareFlightStatusProvider:
         return min(1, max(0, elapsed / total))
     }
 
-    private func liveStatusSummary(for flight: FlightAwareFlight, status: String?, progress: Double?) -> String {
+    private func liveStatusSummary(for flight: FlightAwareFlight, status: String?, progress: Double?, destination: Airport) -> String {
         var parts: [String] = []
 
         if let status, !status.isEmpty {
@@ -941,7 +908,7 @@ struct FlightAwareFlightStatusProvider:
         }
 
         if let arrival = flight.arrivedDate ?? flight.bestArrivalDate {
-            parts.append("ETA \(Self.shortTimeString(from: arrival))")
+            parts.append("ETA \(AirportTimetable.shortTime(arrival, zoneID: destination.timeZoneIdentifier))")
         }
 
         return parts.joined(separator: " · ")
@@ -1055,12 +1022,6 @@ struct FlightAwareFlightStatusProvider:
         return formatter.string(from: interval)
     }
 
-    private static func shortTimeString(from date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        return formatter.string(from: date)
-    }
 }
 
 private struct FlightsResponse: Decodable {

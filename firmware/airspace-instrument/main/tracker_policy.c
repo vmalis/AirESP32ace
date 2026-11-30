@@ -144,6 +144,25 @@ static bool identity(const char *a, const char *b)
             rhs[i++] = toupper((unsigned char)*b);
     return *lhs && !strcmp(lhs, rhs);
 }
+/* Lifecycle is the leading status, optionally qualified ("Arrived / Delayed").
+ * Never promote negations/forecasts such as "Not yet arrived" or "Arrival delayed". */
+static bool status_part(const char *value, const char *word)
+{
+    while (isspace((unsigned char)*value)) value++;
+    const size_t n = strlen(word);
+    if (strncasecmp(value, word, n)) return false;
+    value += n;
+    while (isspace((unsigned char)*value)) value++;
+    return !*value || *value == '/' || *value == '(' || *value == '-' || *value == ')';
+}
+static bool delay_part(const char *value)
+{
+    if (status_part(value, "delayed")) return true;
+    for (; *value; value++)
+        if ((*value == '/' || *value == '(' || *value == '-') && status_part(value + 1, "delayed"))
+            return true;
+    return false;
+}
 bool app_tracker_terminal(const app_tracker_flight_t *f)
 {
     return f->display.tracked_flight_actual_arrival_unix > 0 ||
@@ -279,6 +298,16 @@ static bool matches_schedule(const app_tracker_flight_t *f, const cJSON *r, bool
     bool call =
         identity(str(r, fa ? "ident_icao" : "flight_icao"), f->display.tracked_flight_callsign) ||
         identity(str(r, fa ? "ident_iata" : "flight_iata"), f->display.tracked_flight_number);
+    if (!call && fa) {
+        const cJSON *alias;
+        cJSON_ArrayForEach(alias, get(r,"codeshares_iata"))
+            if (cJSON_IsString(alias) && identity(alias->valuestring,f->display.tracked_flight_number)) call = true;
+        cJSON_ArrayForEach(alias, get(r,"codeshares"))
+            if (cJSON_IsString(alias) && identity(alias->valuestring,f->display.tracked_flight_callsign)) call = true;
+    } else if (!call) {
+        call = identity(str(r,"cs_flight_iata"),f->display.tracked_flight_number) ||
+               identity(str(r,"cs_flight_icao"),f->display.tracked_flight_callsign);
+    }
     return call && identity(origin, f->display.tracked_flight_origin) &&
            identity(dest, f->display.tracked_flight_destination) && dep > 0 &&
            f->scheduled_departure > 0 && llabs(dep - f->scheduled_departure) <= 3 * 3600;
@@ -338,19 +367,22 @@ bool app_tracker_parse_schedule_fields(app_tracker_flight_t *f, const cJSON *roo
                   r, fa ? "gate_destination" : "arr_gate");
     const char *status = str(r, "status");
     const cJSON *flag = get(r, "diverted");
-    bool diverted = cJSON_IsTrue(flag) || !strcasecmp(status, "diverted") ||
+    const int64_t start = etd > 0 ? etd : f->scheduled_departure;
+    const bool could_have_departed = d->tracked_flight_actual_departure_unix > 0 ||
+                                     (start > 0 && start <= now + 60);
+    bool diverted = cJSON_IsTrue(flag) || status_part(status, "diverted") ||
                     (app_tracker_diverted(f) && !(fa && cJSON_IsFalse(flag)));
     d->tracked_flight_delayed =
         (f->scheduled_departure > 0 &&
          d->tracked_flight_estimated_departure_unix > f->scheduled_departure + 60) ||
-        !strncasecmp(status, "delay", 5);
-    if (cJSON_IsTrue(get(r, "cancelled")) || !strcasecmp(status, "cancelled") ||
-        !strcasecmp(status, "canceled")) {
+        delay_part(status);
+    if (cJSON_IsTrue(get(r, "cancelled")) || status_part(status, "cancelled") ||
+        status_part(status, "canceled")) {
         copy(d->tracked_flight_status, sizeof(d->tracked_flight_status), "Cancelled");
         copy(d->tracked_flight_journey_phase, sizeof(d->tracked_flight_journey_phase), "cancelled");
         if (!f->terminal_notice_unix) f->terminal_notice_unix = now;
-    } else if (d->tracked_flight_actual_arrival_unix > 0 || !strcasecmp(status, "landed") ||
-               !strcasecmp(status, "arrived")) {
+    } else if (d->tracked_flight_actual_arrival_unix > 0 ||
+               (could_have_departed && (status_part(status, "landed") || status_part(status, "arrived")))) {
         copy(d->tracked_flight_journey_phase, sizeof(d->tracked_flight_journey_phase), "arrived");
         copy(d->tracked_flight_status, sizeof(d->tracked_flight_status),
              diverted ? "Landed after diversion" : "Arrived");
@@ -360,8 +392,10 @@ bool app_tracker_parse_schedule_fields(app_tracker_flight_t *f, const cJSON *roo
         copy(d->tracked_flight_journey_phase, sizeof(d->tracked_flight_journey_phase), "diverted");
         copy(d->tracked_flight_status, sizeof(d->tracked_flight_status), "Diverted");
         copy(f->source, sizeof(f->source), fa ? "FlightAware schedule" : "AirLabs schedule");
-    } else if (d->tracked_flight_actual_departure_unix > 0 || !strcasecmp(status, "en-route") ||
-               !strcasecmp(status, "active")) {
+    } else if (d->tracked_flight_actual_departure_unix > 0 ||
+               (could_have_departed && (status_part(status, "en-route") || status_part(status, "en route") ||
+                                        status_part(status, "enroute") || status_part(status, "airborne") ||
+                                        status_part(status, "active")))) {
         copy(d->tracked_flight_journey_phase, sizeof(d->tracked_flight_journey_phase), "enroute");
         copy(d->tracked_flight_status, sizeof(d->tracked_flight_status), "En route");
     } else if (!app_tracker_airborne(f)) {
@@ -372,6 +406,14 @@ bool app_tracker_parse_schedule_fields(app_tracker_flight_t *f, const cJSON *roo
     }
     if (fa && !*f->provider_id)
         copy(f->provider_id, sizeof(f->provider_id), str(r, "fa_flight_id"));
+    /* A marketed number is user-facing. An exactly matched occurrence can
+     * identify its distinct operating callsign for subsequent ADS-B lookup. */
+    const char *operating = fa ? str(r, "atc_ident") : str(r, "flight_icao");
+    if (fa && !*operating) operating = str(r, "ident_icao");
+    size_t op_len = strlen(operating);
+    if (op_len > 2 && op_len <= 8 && op_len < sizeof(d->tracked_flight_callsign) &&
+        strspn(operating,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")==op_len)
+        copy(d->tracked_flight_callsign,sizeof(d->tracked_flight_callsign),operating);
     /* AirLabs may establish aircraft identity only on the matched occurrence. */
     if (!fa && !*f->icao24 && strlen(str(r, "hex")) == 6)
         copy(f->icao24, sizeof(f->icao24), str(r, "hex"));
@@ -405,6 +447,21 @@ static void update_offset(const app_tracker_zone_t *z, int64_t at, int *offset)
     for (unsigned i = 0; i < z->count && i < APP_TRACKER_ZONE_STEPS && z->at[i] <= at; i++)
         *offset = z->offset[i];
 }
+/* An elapsed schedule is not a touchdown. Keep the prescription for sparse
+ * provider recovery, independently of whether it still owns the screen. */
+static int64_t preflight_end(const app_tracker_flight_t *f)
+{
+    int64_t dep = f->display.tracked_flight_estimated_departure_unix;
+    if (!dep) dep = f->scheduled_departure;
+    int64_t eta = f->display.tracked_flight_estimated_arrival_unix;
+    return eta > dep ? eta : dep > 0 ? dep + 7200 : 0;
+}
+static bool past_preflight_window(const app_tracker_flight_t *f, int64_t now)
+{
+    int64_t end = preflight_end(f);
+    return end > 0 && now >= end && !app_tracker_airborne(f) &&
+           !app_tracker_diverted(f) && !app_tracker_terminal(f);
+}
 void app_tracker_reconcile(app_tracker_flight_t *f, int64_t now)
 {
     app_remote_status_t *d = &f->display;
@@ -416,8 +473,6 @@ void app_tracker_reconcile(app_tracker_flight_t *f, int64_t now)
         &d->tracked_flight_departure_utc_offset_s);
     update_offset(&f->destination_zone, d->tracked_flight_actual_arrival_unix ?
         d->tracked_flight_actual_arrival_unix : eta, &d->tracked_flight_arrival_utc_offset_s);
-    if (eta > 0 && now >= eta + 86400)
-        d->tracked_flight_valid = false;
     if (app_tracker_terminal(f)) {
         f->estimated = false;
         bool cancelled = !strcasecmp(d->tracked_flight_status, "Cancelled");
@@ -435,6 +490,11 @@ void app_tracker_reconcile(app_tracker_flight_t *f, int64_t now)
             d->tracked_flight_valid = false;
         return;
     }
+    /* Actual arrival owns retention even if the original ETA is days old.
+     * An updated ETD later than the old ETA also takes precedence. */
+    int64_t expiry_base = app_tracker_airborne(f) || app_tracker_diverted(f) ? eta : preflight_end(f);
+    if (expiry_base > 0 && now >= expiry_base + 86400)
+        d->tracked_flight_valid = false;
     if (app_tracker_diverted(f)) {
         /* The prepared geometry ends at the originally booked airport.
          * Do not manufacture another map, arrival, or progress on that leg. */
@@ -485,8 +545,9 @@ int app_tracker_select(const app_tracker_flight_t *f, unsigned count, int curren
         (app_tracker_airborne(&f[current]) ||
          (app_tracker_diverted(&f[current]) && !app_tracker_terminal(&f[current]))))
         return current;
-    int first = -1, arrived = -1;
+    int first = -1, arrived = -1, unconfirmed = -1;
     int64_t earliest = INT64_MAX, latest = -1;
+    int64_t latest_unconfirmed = -1;
     for (unsigned i = 0; i < count; i++) {
         if (!f[i].display.tracked_flight_valid)
             continue;
@@ -500,6 +561,14 @@ int app_tracker_select(const app_tracker_flight_t *f, unsigned count, int curren
             continue;
         }
         if (app_tracker_airborne(&f[i]) || app_tracker_diverted(&f[i])) return i;
+        if (past_preflight_window(&f[i], now)) {
+            const int64_t end = preflight_end(&f[i]);
+            if (now - end < 7200 && end > latest_unconfirmed) {
+                unconfirmed = (int)i;
+                latest_unconfirmed = end;
+            }
+            continue;
+        }
         int64_t dep = f[i].display.tracked_flight_estimated_departure_unix;
         if (!dep) dep = f[i].scheduled_departure;
         if (dep < earliest) {
@@ -509,7 +578,44 @@ int app_tracker_select(const app_tracker_flight_t *f, unsigned count, int curren
     }
     if (first >= 0 && (arrived < 0 || earliest <= now + 3600))
         return first;
-    return arrived >= 0 ? arrived : first;
+    return arrived >= 0 ? arrived : first >= 0 ? first : unconfirmed;
+}
+/* Display selection and polling are different jobs. When the active flight
+ * is idle, recheck an unresolved previous occurrence at most once per hour.
+ * It may recover a late ETD/actual or a cancellation after an offline gap.
+ * Never steal a schedule/motion deadline from a flight that is live or due. */
+int app_tracker_poll_slot(const app_tracker_flight_t *f, unsigned count, int active, int64_t now)
+{
+    if (active < 0 || (unsigned)active >= count) active = -1;
+    const bool notice = active >= 0 && app_tracker_terminal(&f[active]);
+    if (active >= 0 && !notice) {
+        const app_tracker_flight_t *a = &f[active];
+        int64_t dep = a->display.tracked_flight_estimated_departure_unix;
+        if (!dep) dep = a->scheduled_departure;
+        if (app_tracker_schedule_due(a, now) ||
+            (!past_preflight_window(a, now) && (app_tracker_airborne(a) || now >= dep - 600)))
+            return active;
+    }
+    int next = -1, recovery = -1;
+    for (unsigned i = 0; i < count; i++) {
+        if (!f[i].display.tracked_flight_valid || app_tracker_terminal(&f[i])) continue;
+        if (past_preflight_window(&f[i], now)) {
+            if (app_tracker_schedule_due(&f[i], now) &&
+                (recovery < 0 || f[i].next_schedule < f[recovery].next_schedule)) recovery = (int)i;
+        } else if (notice && (next < 0 || f[i].scheduled_departure < f[next].scheduled_departure)) {
+            next = (int)i;
+        }
+    }
+    if (next >= 0 && app_tracker_schedule_due(&f[next], now)) return next;
+    return recovery >= 0 ? recovery : active;
+}
+bool app_tracker_motion_due(const app_tracker_flight_t *f, int64_t now)
+{
+    int64_t dep = f->display.tracked_flight_estimated_departure_unix;
+    if (!dep) dep = f->scheduled_departure;
+    return !app_tracker_terminal(f) && !app_tracker_diverted(f) &&
+           !past_preflight_window(f, now) && now >= f->next_motion &&
+           (app_tracker_airborne(f) || now >= dep - 600);
 }
 bool app_tracker_schedule_due(const app_tracker_flight_t *f, int64_t now)
 {
@@ -520,6 +626,7 @@ int app_tracker_schedule_interval(const app_tracker_flight_t *f, int64_t now)
 {
     if (app_tracker_terminal(f))
         return 7200;
+    if (past_preflight_window(f, now)) return 3600;
     if (app_tracker_airborne(f)) {
         if (f->display.tracked_flight_estimated_arrival_unix > 0 &&
             now >= f->display.tracked_flight_estimated_arrival_unix - 1800)

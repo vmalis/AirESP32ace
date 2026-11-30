@@ -1439,6 +1439,8 @@ struct FlightLegChooser: View {
         if let identifier = candidate.departureTimeZoneIdentifier,
            let timeZone = TimeZone(identifier: identifier) {
             formatter.timeZone = timeZone
+        } else {
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
         }
         return formatter.string(from: candidate.scheduledDeparture)
     }

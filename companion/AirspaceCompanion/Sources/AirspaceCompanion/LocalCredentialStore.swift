@@ -26,10 +26,7 @@ struct LocalCredentialStore {
     }
 
     private var directoryURL: URL {
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        let base = CompanionStorage.directory(.applicationSupportDirectory, fallback: FileManager.default.homeDirectoryForCurrentUser)
         return base.appendingPathComponent(
             service,
             isDirectory: true

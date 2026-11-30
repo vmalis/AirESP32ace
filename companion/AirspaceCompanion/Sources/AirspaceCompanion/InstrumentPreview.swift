@@ -1855,11 +1855,10 @@ private struct FlightDetailTwin: View {
     }
 
     private func trackedLocalTime(_ date: Date?, airport: Airport) -> String {
-        guard let date else { return "—" }
+        guard let date, let zone = airport.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) else { return "—" }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
-        formatter.timeZone = airport.timeZoneIdentifier.flatMap(TimeZone.init(identifier:))
-            ?? .current
+        formatter.timeZone = zone
         return formatter.string(from: date)
     }
 }

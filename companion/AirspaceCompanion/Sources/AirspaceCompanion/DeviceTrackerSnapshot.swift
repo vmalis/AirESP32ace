@@ -42,7 +42,11 @@ struct DeviceTrackerSnapshot: Decodable, Sendable {
         let eta: String? = arrival.map {
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm"
-            formatter.timeZone = flight.destination.timeZoneIdentifier.flatMap(TimeZone.init(identifier:))
+            guard let zone = flight.destination.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) else {
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                return formatter.string(from: $0) + " UTC"
+            }
+            formatter.timeZone = zone
             return formatter.string(from: $0)
         }
         return TrackedFlight(
@@ -73,7 +77,8 @@ struct DeviceTrackerSnapshot: Decodable, Sendable {
             originTerminal: field(originTerminal, previous: flight.originTerminal),
             originGate: field(originGate, previous: flight.originGate),
             destinationTerminal: field(destinationTerminal, previous: flight.destinationTerminal),
-            destinationGate: field(destinationGate, previous: flight.destinationGate)
+            destinationGate: field(destinationGate, previous: flight.destinationGate),
+            scheduleTimeBasisVerified: flight.scheduleTimeBasisVerified
         )
     }
 }

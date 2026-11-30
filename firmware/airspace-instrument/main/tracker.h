@@ -51,6 +51,8 @@ bool app_tracker_diverted(const app_tracker_flight_t *flight);
 void app_tracker_reconcile(app_tracker_flight_t *flight, int64_t now);
 int app_tracker_select(const app_tracker_flight_t *flights, unsigned count, int current,
                        int64_t now);
+int app_tracker_poll_slot(const app_tracker_flight_t *flights, unsigned count, int active, int64_t now);
+bool app_tracker_motion_due(const app_tracker_flight_t *flight, int64_t now);
 int app_tracker_schedule_interval(const app_tracker_flight_t *flight, int64_t now);
 bool app_tracker_schedule_due(const app_tracker_flight_t *flight, int64_t now);
 
@@ -63,6 +65,6 @@ bool app_tracker_clear(void);
 bool app_tracker_owns_updates(void);
 uint32_t app_tracker_asset_generation(void);
 unsigned app_tracker_prepared_count(void);
-void app_tracker_tick(void);
+void app_tracker_tick(bool online);
 cJSON *app_tracker_snapshot(void);
 int app_tracker_flightaware_probe_status(void);

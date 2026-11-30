@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "aircraft_icons.h"
+#include "city_text.h"
 #include "aircraft_type_registry.h"
 #include "app_config.h"
 #include "cJSON.h"
@@ -551,15 +552,12 @@ static int active_tracked_flight_slot(void)
     return selection.slot;
 }
 
-static void route_map_path_for_slot_view(int slot,
-                                         int view_index,
-                                         char *path,
-                                         size_t path_size)
+static void route_asset_path(int slot,unsigned kind,uint32_t banks,char *path,size_t path_size)
 {
     slot = tracked_flight_slot_clamped(slot);
-    const unsigned bit = 1U << (4*slot + (view_index == 1));
-    const char *stem = view_index == 1 ? "rf" : "rg";
-    const char *ext = app_tracker_asset_generation() & bit ? "alt" : "rgb";
+    static const char *const stems[]={"rg","rf","fo","fd"};
+    const char *stem=stems[kind];
+    const char *ext=banks&(1U<<(4*slot+kind)) ? "alt" : "rgb";
     if (slot == 0) {
         snprintf(path, path_size, MAP_STORAGE_BASE_PATH "/%s.%s", stem,ext);
     } else {
@@ -567,20 +565,34 @@ static void route_map_path_for_slot_view(int slot,
     }
 }
 
+static void route_map_path_for_slot_view(int slot,int view_index,char *path,size_t path_size)
+{
+    route_asset_path(slot,view_index==1,app_tracker_asset_generation(),path,path_size);
+}
+
 static void route_flag_path_for_slot_endpoint(int slot,
                                               int endpoint_index,
                                               char *path,
                                               size_t path_size)
 {
-    slot = tracked_flight_slot_clamped(slot);
-    const unsigned bit = 1U << (4*slot + 2 + (endpoint_index == 1));
-    const char *stem = endpoint_index == 1 ? "fd" : "fo";
-    const char *ext = app_tracker_asset_generation() & bit ? "alt" : "rgb";
-    if (slot == 0) {
-        snprintf(path, path_size, MAP_STORAGE_BASE_PATH "/%s.%s", stem,ext);
-    } else {
-        snprintf(path, path_size, MAP_STORAGE_BASE_PATH "/%s%d.%s", stem, slot,ext);
+    route_asset_path(slot,2U+(endpoint_index==1),app_tracker_asset_generation(),path,path_size);
+}
+
+bool app_remote_committed_slot_masks(unsigned slot,uint32_t banks,unsigned *maps,unsigned *flags)
+{
+    if (!atomic_load(&banks_ready) || slot>=TRACKED_FLIGHT_SLOT_COUNT || !maps || !flags) return false;
+    unsigned present=0;
+    for (unsigned i=0;i<4;i++) {
+        char path[48]; struct stat st;
+        route_asset_path((int)slot,i,banks,path,sizeof(path));
+        if (stat(path,&st)!=0) {
+            if (errno==ENOENT) continue;
+            return false; /* unknown storage errors are not confirmed empty slots */
+        }
+        if (S_ISREG(st.st_mode) && st.st_size==(off_t)(i<2 ? APP_REMOTE_MAP_BYTES : APP_REMOTE_ROUTE_FLAG_BYTES))
+            present|=1U<<i;
     }
+    *maps=present&3U; *flags=present>>2; return true;
 }
 
 static void radar_map_path_for_key(const char *location_key, int range_index, char *path, size_t path_size)
@@ -2561,6 +2573,20 @@ static void usb_file_abort(void)
     }
 }
 
+/* Only the serial command task can acquire a USB package. In particular an
+ * invalid JSON body must not clear Wi-Fi ownership or strand the USB owner
+ * after setting usb_package_active=false (which disables the idle timeout). */
+static void usb_cancel_own_package(void)
+{
+    if (!usb_package_active || atomic_load(&package_owner)!=PACKAGE_USB) return;
+    usb_file_abort(); /* closes/removes the current .usb file, never active banks */
+    if (usb_package_active) {
+        usb_package_active=false;
+        atomic_store(&package_owner,PACKAGE_NONE);
+        app_data_set_paused(false);
+    }
+}
+
 static bool usb_file_open_temporary(void)
 {
     usb_file_transfer.file = fopen(usb_file_transfer.temporary_path, "wb");
@@ -2762,6 +2788,7 @@ static void usb_file_begin_transfer(const char *name,
     staged_files &= ~bit;
     if (file_hash_matches(final_path, expected_size, expected_hash)) {
         confirmed_files |= bit;
+        usb_package_last_activity_tick=xTaskGetTickCount();
         usb_config_send(USB_FILE_CACHED_PREFIX, name);
         return;
     }
@@ -3190,11 +3217,8 @@ static void usb_state_set(const char *body)
 {
     cJSON *root = body != NULL ? cJSON_Parse(body) : NULL;
     if (root == NULL) {
+        usb_cancel_own_package();
         usb_config_send(USB_STATE_ERROR_PREFIX, "invalid JSON");
-        if (usb_package_active) {
-            usb_package_active = false;
-            app_data_set_paused(false);
-        }
         return;
     }
     const char *navigation = app_remote_navigation_style(root);
@@ -3348,6 +3372,36 @@ static void usb_config_process_line(char *line)
         *--end = '\0';
     }
 
+    /* USB service check: run the production selector against an isolated,
+     * fixed clock/queue. Never touch the saved queue, clock, or providers. */
+    if (!strcmp(line, "ASTTRACK:CHECK-POLICY")) {
+        app_tracker_flight_t *trial = heap_caps_calloc(2, sizeof(*trial), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!trial) { usb_config_send(USB_CONFIG_ERROR_PREFIX, "test memory unavailable"); return; }
+        const int64_t now = 1800000000;
+        for (int i=0; i<2; ++i) {
+            trial[i].display.tracked_flight_valid = true;
+            trial[i].scheduled_departure = now + (i ? 3600 : -86400);
+            trial[i].display.tracked_flight_estimated_departure_unix = trial[i].scheduled_departure;
+            trial[i].display.tracked_flight_estimated_arrival_unix = trial[i].scheduled_departure + 3900;
+        }
+        trial[0].display.tracked_flight_delayed = true;
+        app_tracker_reconcile(&trial[0], now);
+        const bool yields = app_tracker_select(trial, 2, 0, now) == 1;
+        const bool not_landed = !app_tracker_terminal(&trial[0]);
+        trial[0].display.tracked_flight_valid = true;
+        trial[0].display.tracked_flight_estimated_departure_unix = now + 1800;
+        trial[0].display.tracked_flight_estimated_arrival_unix = now + 5700;
+        app_tracker_reconcile(&trial[0], now);
+        const bool revised = app_tracker_select(trial, 2, 0, now) == 0;
+        trial[0].display.tracked_flight_actual_departure_unix = now - 900;
+        app_tracker_reconcile(&trial[0], now);
+        const bool airborne = app_tracker_select(trial, 2, 0, now) == 0;
+        heap_caps_free(trial);
+        char result[160];
+        snprintf(result,sizeof(result),"{\"oldYieldsToNext\":%d,\"noInventedLanding\":%d,\"revisedDelayKept\":%d,\"airborneKept\":%d}",
+                 yields,not_landed,revised,airborne);
+        usb_config_send(USB_CONFIG_OK_PREFIX,result); return;
+    }
     if (!strcmp(line, "ASTCFG:ARTWORK")) { usb_report_artwork(); return; }
     if (!strcmp(line, "ASTCFG:SPACEUSAGE")) { usb_report_volume_usage(); return; }
     if (!strcmp(line, "ASTCFG:IDENTITY") || !strcmp(line, "ASTCFG:HEALTH")) {
@@ -3420,7 +3474,15 @@ static void usb_config_process_line(char *line)
         return;
     }
     if (strcmp(line, USB_CONFIG_CAPS_COMMAND) == 0) {
-        usb_config_send(USB_CONFIG_CAPS_PREFIX, "BIN1,TRACKER1,LAUNCH1,PAIR1");
+        usb_config_send(USB_CONFIG_CAPS_PREFIX, "BIN1,TRACKER1,LAUNCH1,PAIR1,SLOTS1,ABORT1");
+        return;
+    }
+    if (strcmp(line,"ASTFILE:ABORT")==0) {
+        if (!usb_package_active || atomic_load(&package_owner)!=PACKAGE_USB) {
+            usb_config_send(USB_FILE_ERROR_PREFIX,"no USB package"); return;
+        }
+        usb_cancel_own_package();
+        usb_config_send("ASTFILE:ABORTED:","OK");
         return;
     }
 
@@ -4203,12 +4265,14 @@ bool app_remote_decode_state(const cJSON *root, app_remote_status_t *out)
         }
         copy_json_string(next.tracked_flight_origin, sizeof(next.tracked_flight_origin), flight, "origin");
         copy_json_string(next.tracked_flight_origin_city, sizeof(next.tracked_flight_origin_city), flight, "originCity");
+        app_city_copy_utf8(next.tracked_flight_origin_city, sizeof(next.tracked_flight_origin_city), next.tracked_flight_origin_city);
         copy_json_string(next.tracked_flight_origin_country,
                          sizeof(next.tracked_flight_origin_country),
                          flight,
                          "originCountryCode");
         copy_json_string(next.tracked_flight_destination, sizeof(next.tracked_flight_destination), flight, "destination");
         copy_json_string(next.tracked_flight_destination_city, sizeof(next.tracked_flight_destination_city), flight, "destinationCity");
+        app_city_copy_utf8(next.tracked_flight_destination_city, sizeof(next.tracked_flight_destination_city), next.tracked_flight_destination_city);
         copy_json_string(next.tracked_flight_destination_country,
                          sizeof(next.tracked_flight_destination_country),
                          flight,
@@ -4929,6 +4993,10 @@ static esp_err_t tracker_get_handler(httpd_req_t *req)
 {
     if (!authorize_request(req)) return ESP_FAIL;
     cJSON *snapshot = strcmp(req->uri, "/api/launches") == 0 ? app_launches_json() : app_tracker_snapshot();
+    if (!snapshot) {
+        httpd_resp_set_status(req,"503 Service Unavailable");
+        return send_json(req,"{\"error\":\"snapshot_unavailable\"}");
+    }
     char *body = cJSON_PrintUnformatted(snapshot);
     cJSON_Delete(snapshot);
     if (!body) return ESP_ERR_NO_MEM;
