@@ -1,6 +1,39 @@
 // AirESP32ace
 import Foundation
 
+/// Physical artwork slots are stable identities, not indices in the sorted schedule.
+enum TrackerSlots {
+    static let maximum = 5
+    static let legacy = 4
+    static let valid = 0..<maximum
+    static let fullMessage = "Five flights are already scheduled. Remove one before adding another."
+
+    static func next(used: [Int?]) -> Int? {
+        guard used.count < maximum else { return nil }
+        return valid.first { !used.contains($0) }
+    }
+
+    static func needsExtendedCapacity(_ slots: [Int?]) -> Bool {
+        slots.count > legacy || slots.contains { ($0 ?? 0) >= legacy }
+    }
+
+    static func validate(_ slots: [Int?], advertised: Int?) throws {
+        let capacity = min(advertised ?? legacy, maximum)
+        guard capacity > 0, slots.count <= capacity,
+              slots.compactMap({ $0 }).allSatisfy({ (0..<capacity).contains($0) }) else {
+            throw USBConfigurationClient.ClientError.deviceRejected(
+                "This queue needs more flight slots than the instrument supports. Update its firmware before syncing. Your Mac schedule has been kept.")
+        }
+    }
+
+    static func checkQueueBytes(_ count: Int, advertised: Int?) throws {
+        let limit = (advertised ?? legacy) >= maximum ? 30 * 1024 : 20 * 1024
+        guard count > 0, count <= limit else {
+            throw TrackedPackageProof.fail("The prepared flight queue exceeds the instrument's transfer limit. No artwork has been sent.")
+        }
+    }
+}
+
 /// A flight number is not a unique identity: two prescribed departures can
 /// have the same number. Keep the plan UUID, slot and number bound together.
 struct TrackedPackageProof: Sendable {
@@ -48,9 +81,9 @@ struct TrackedPackageProof: Sendable {
     static func fail(_ message: String) -> USBConfigurationClient.ClientError { .stateVerificationFailed(message) }
 
     init(flights: [Flight], activeID: UUID?) throws {
-        guard (1...4).contains(flights.count), Set(flights.map(\.slot)).count == flights.count,
+        guard (1...TrackerSlots.maximum).contains(flights.count), Set(flights.map(\.slot)).count == flights.count,
               Set(flights.map(\.id)).count == flights.count,
-              flights.allSatisfy({ (0..<4).contains($0.slot) && !Self.number($0.number).isEmpty }),
+              flights.allSatisfy({ TrackerSlots.valid.contains($0.slot) && !Self.number($0.number).isEmpty }),
               let active = flights.first(where: { $0.id == activeID }) else {
             throw Self.fail("The prepared queue does not uniquely identify each prescribed flight and its slot.")
         }
@@ -85,7 +118,9 @@ struct TrackedPackageProof: Sendable {
             throw Self.fail("The device did not confirm the requested queue count and next flight identity.")
         }
         guard let slots = receipt.preparedSlots else {
-            if requireSlots { throw Self.fail("The device advertised per-slot verification but omitted the receipt.") }
+            if requireSlots || TrackerSlots.needsExtendedCapacity(flights.map(\.slot)) {
+                throw Self.fail("The device did not provide the required per-slot receipt.")
+            }
             return false // legacy transaction-level proof only
         }
         guard receipt.deviceSlot == active.slot, slots.count == flights.count, flights.allSatisfy({ f in

@@ -4,8 +4,8 @@
 #pragma once
 #include "cJSON.h"
 #include "remote.h"
+#include "tracker_limits.h"
 
-#define APP_TRACKER_SLOTS 4
 #define APP_TRACKER_ZONE_STEPS 12
 typedef struct {
     int64_t at[APP_TRACKER_ZONE_STEPS];

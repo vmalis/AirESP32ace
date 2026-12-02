@@ -244,11 +244,15 @@ struct DeviceClient: Sendable {
         flights: [(plan: PlannedFlight, flight: TrackedFlight)],
         credentials: DeviceConfigPayload.Credentials
     ) throws -> Data {
-        guard flights.count <= 4 else { throw CocoaError(.validationMissingMandatoryProperty) }
+        guard flights.count <= TrackerSlots.maximum,
+              Set(flights.compactMap { $0.plan.deviceSlot }).count == flights.count,
+              Set(flights.map { $0.plan.id }).count == flights.count else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
         var queue: [[String: Any]] = []
         for (plan, flight) in flights {
             guard let departure = plan.legSelection?.scheduledDeparture ?? flight.scheduledDeparture,
-                  let slot = plan.deviceSlot, (0...3).contains(slot) else {
+                  let slot = plan.deviceSlot, TrackerSlots.valid.contains(slot) else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
             let seed = try encodedState(style: .cartographicGlass,
@@ -420,7 +424,8 @@ struct DeviceClient: Sendable {
     ) async throws {
         var path = "/api/map?view=\(view.rawValue)"
         if let slot {
-            path += "&slot=\(max(0, min(3, slot)))"
+            guard TrackerSlots.valid.contains(slot) else { throw CocoaError(.validationMissingMandatoryProperty) }
+            path += "&slot=\(slot)"
         }
         let url = try url(host: host, path: path)
         try await pushBitmap(
@@ -450,7 +455,8 @@ struct DeviceClient: Sendable {
     ) async throws {
         var path = "/api/flag?endpoint=\(endpoint.rawValue)"
         if let slot {
-            path += "&slot=\(max(0, min(3, slot)))"
+            guard TrackerSlots.valid.contains(slot) else { throw CocoaError(.validationMissingMandatoryProperty) }
+            path += "&slot=\(slot)"
         }
         let url = try url(
             host: host,
@@ -544,6 +550,7 @@ struct DeviceClient: Sendable {
         if style == .xdrRadar {
             return try JSONEncoder().encode(["style": style.rawValue])
         }
+        guard TrackerSlots.valid.contains(deviceSlot) else { throw CocoaError(.validationMissingMandatoryProperty) }
         let flight = flight.reconciledTerminalState()
         let airlineIata = String(
             flight.marketingNumber
@@ -576,7 +583,7 @@ struct DeviceClient: Sendable {
             }
         let payload = StatePayload(
             style: style.rawValue,
-            deviceSlot: max(0, min(3, deviceSlot)),
+            deviceSlot: deviceSlot,
             trackingActive: trackingActive,
             routeProgress: flight.journeyPhase == "preflight" ? 0 : routeProgress,
             routePoints: routePoints,
@@ -663,6 +670,10 @@ struct DeviceClient: Sendable {
             trackingActive: trackingActive,
             deviceSlot: deviceSlot
         )
+        if style != .xdrRadar, TrackerSlots.needsExtendedCapacity([deviceSlot]) {
+            let snapshot = try await fetchTracker(host: host)
+            try TrackerSlots.validate([deviceSlot], advertised: snapshot.preparedFlightCapacity)
+        }
         let (data, response) = try await PairedDeviceSession.current().upload(for: request, from: body)
         try validate(response: response, data: data)
     }
@@ -831,6 +842,11 @@ struct DeviceClient: Sendable {
         host: String,
         payload: DeviceConfigPayload
     ) async throws -> SharedConfiguration {
+        let slots = payload.companion.trackedFlights.map(\.deviceSlot)
+        if TrackerSlots.needsExtendedCapacity(slots) {
+            let snapshot = try await fetchTracker(host: host)
+            try TrackerSlots.validate(slots, advertised: snapshot.preparedFlightCapacity)
+        }
         let url = try url(host: host, path: "/api/config")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

@@ -17,6 +17,30 @@ final class TrackedPackageProofTests: XCTestCase {
     private var rows: [[String:Any]] { flights.map { ["deviceSlot":$0.slot,"planId":$0.id.uuidString,
         "flightNumber":$0.number,"routeMapMask":3,"routeFlagMask":3] } }
 
+    func testFifthSlotProvesBothMapsAndFlagsEvenWhenOnlyFifthRemains() throws {
+        let plans = (0..<5).map { TrackedPackageProof.Flight(slot: $0, id: UUID(), number: "ZZ17") }
+        let names = plans.flatMap { f in ["route_globe","route_frame","flag_origin","flag_destination"].map { "\($0)_\(f.slot)" } }
+        let proof = try TrackedPackageProof(flights: plans, activeID: plans[4].id)
+        try proof.checkUSBAssetNames(names)
+        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: names.map { .init(name: $0, data: Data()) },
+                           launchPackage: false, capacity: 5), 31)
+        XCTAssertThrowsError(try proof.checkUSBAssetNames(Array(names.dropLast())))
+        func receipt(_ rows: [[String: Any]]?, count: Int) throws -> Data {
+            var value: [String:Any] = ["deviceTrackingSupported":true,"preparedFlightCapacity":5,
+                "preparedFlightCount":count,"planId":plans[4].id.uuidString,"flightNumber":"ZZ17","deviceSlot":4]
+            if let rows { value["preparedSlots"] = rows }
+            return try JSONSerialization.data(withJSONObject:value)
+        }
+        var rows: [[String:Any]] = plans.map { ["deviceSlot":$0.slot,"planId":$0.id.uuidString,
+            "flightNumber":$0.number,"routeMapMask":3,"routeFlagMask":3] }
+        XCTAssertTrue(try proof.verify(receipt(rows, count: 5)))
+        let solo = try TrackedPackageProof(flights: [plans[4]], activeID: plans[4].id)
+        XCTAssertTrue(try solo.verify(receipt([rows[4]], count: 1)))
+        XCTAssertThrowsError(try solo.verify(receipt(nil, count: 1)))
+        rows[4]["routeMapMask"] = 1
+        XCTAssertThrowsError(try proof.verify(receipt(rows, count: 5)))
+    }
+
     func testFutureSlotMissingOneFlagFailsEvenWhenActiveFlightPasses() throws {
         let proof = try TrackedPackageProof(flights:flights, activeID:a)
         XCTAssertTrue(try proof.verify(receipt(Array(rows.reversed()))))
@@ -42,7 +66,7 @@ final class TrackedPackageProofTests: XCTestCase {
     func testNoSlotClampingAndEachEndpointIsRequired() throws {
         let proof = try TrackedPackageProof(flights:flights,activeID:a)
         XCTAssertThrowsError(try TrackedPackageProof(flights:[flights[0],.init(slot:3,id:b,number:"YY")],activeID:a))
-        XCTAssertThrowsError(try TrackedPackageProof(flights:[.init(slot:4,id:a,number:"YY")],activeID:a))
+        XCTAssertThrowsError(try TrackedPackageProof(flights:[.init(slot:5,id:a,number:"YY")],activeID:a))
         let names = flights.flatMap { f in
             ["route_globe","route_frame","flag_origin","flag_destination"].map { "\($0)_\(f.slot)" }
         }

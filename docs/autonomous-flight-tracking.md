@@ -1,8 +1,12 @@
 # Autonomous flight tracking
 
-The Mac prescribes up to four non-overlapping flight occurrences and prepares maps and flags. The device owns position, progress, telemetry, schedule/status refreshes, completion, and automatic handoff. Closing the Mac app does not interrupt tracking.
+The Mac prescribes up to five non-overlapping flight occurrences and prepares maps and flags. The device owns position, progress, telemetry, schedule/status refreshes, completion, and automatic handoff. Closing the Mac app does not interrupt tracking.
 
-Install the matching app and firmware, then **Sync** existing flights once. USB-C and Wi-Fi deliver the same complete queue. Queue replacement follows asset transfer and is checksummed and persistent, with a recoverable previous snapshot. Re-syncing the same occurrence retains device runtime progress while accepting repaired city labels and map geometry. Late provider replies cannot overwrite a replaced queue.
+Install the matching app and firmware, then **Sync** existing flights once. USB-C and Wi-Fi deliver the same complete queue. Before sending artwork for a fifth slot, the app checks that the connected board supports it. Older four-slot firmware must be updated first; a flight is never silently dropped or uploaded to a different slot. Queue replacement follows asset transfer and is checksummed and persistent, with a recoverable previous snapshot. Re-syncing the same occurrence retains device runtime progress while accepting repaired city labels and map geometry. Late provider replies cannot overwrite a replaced queue.
+
+Storage on the 32 MB board: one flight's two 466 × 466 RGB565 maps and two 40 × 40 RGB565 flags total 875,024 payload bytes (864 KiB allocated with 4 KiB clusters). Five complete artwork sets occupy about 4.22 MiB. A full rewrite may temporarily need a second set of artwork plus the 128 KiB storage reserve. A failed or interrupted package does not replace the last committed queue. Only the active flight's map is needed for display; adding a slot does not allocate another framebuffer.
+
+In the v0.1.7 ESP32 build the fifth row adds 3,672 bytes of resident PSRAM. Together with the larger USB command buffer, the fixed increase is 9,830 bytes; package replacement and JSON decoding also need temporary working memory. The five-row queue file is 5,994 bytes. Host tests cover a four-to-five upgrade, restart, selection of the fifth flight, and preservation of the last complete queue after a failed update.
 
 Credentials are provisioned separately into the device's configuration storage. They are not part of tracking snapshots or release downloads. The companion owns queue edits; the device owns tracked-flight runtime updates.
 

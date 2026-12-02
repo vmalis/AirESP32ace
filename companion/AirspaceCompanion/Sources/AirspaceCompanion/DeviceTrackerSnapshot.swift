@@ -8,6 +8,7 @@ import Foundation
 struct DeviceTrackerSnapshot: Decodable, Sendable {
     let deviceTrackingSupported: Bool
     let preparedFlightCount: Int
+    let preparedFlightCapacity: Int?
     let planId: UUID?
     let flightNumber: String?
     let status: String?

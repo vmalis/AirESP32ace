@@ -824,8 +824,8 @@ final class CompanionModel: ObservableObject {
                     inSameDayAs: day
                 )
         }
-        guard existingPlan != nil || flightPlans.count < 4 else {
-            flightStatusText = "Four flights are already scheduled. Remove one before adding another."
+        guard existingPlan != nil || flightPlans.count < TrackerSlots.maximum else {
+            flightStatusText = TrackerSlots.fullMessage
             return
         }
 
@@ -1010,7 +1010,7 @@ final class CompanionModel: ObservableObject {
     }
 
     private var activeTrackedFlightDeviceSlot: Int {
-        max(0, min(3, activePlan?.deviceSlot ?? 0))
+        activePlan?.deviceSlot ?? 0
     }
 
     /// A scheduled/resolved flight remains a valid device presentation even
@@ -1022,11 +1022,10 @@ final class CompanionModel: ObservableObject {
     }
 
     private func appendDraftFlightPlan(
-        selection: FlightLegSelection?
+        number: String, date: Date, selection: FlightLegSelection?
     ) -> PlannedFlight? {
-        let number = Self.normalizedFlightNumber(trackedFlightNumber)
         guard !number.isEmpty else { return nil }
-        let day = Calendar.current.startOfDay(for: trackedFlightDate)
+        let day = Calendar.current.startOfDay(for: date)
         if let existingIndex = flightPlans.firstIndex(where: {
             $0.flightNumber == number &&
                 Calendar.current.isDate($0.departureDate, inSameDayAs: day)
@@ -1051,6 +1050,12 @@ final class CompanionModel: ObservableObject {
             return flightPlans[existingIndex]
         }
 
+        // An async lookup or leg chooser may have yielded while another flight
+        // was added. Recheck at insertion and never reuse an occupied slot.
+        guard let slot = TrackerSlots.next(used: flightPlans.map(\.deviceSlot)) else {
+            flightStatusText = TrackerSlots.fullMessage
+            return nil
+        }
         let plan = PlannedFlight(
             flightNumber: number,
             departureDate: day,
@@ -1058,7 +1063,7 @@ final class CompanionModel: ObservableObject {
             statusSummary: selection.map {
                 "Refreshing selected \($0.originCode) → \($0.destinationCode) leg"
             } ?? "Waiting for first refresh",
-            deviceSlot: firstAvailableFlightSlot(),
+            deviceSlot: slot,
             selectedOriginCode: selection?.originCode,
             selectedDestinationCode: selection?.destinationCode,
             selectedDeparture: selection?.scheduledDeparture,
@@ -1139,7 +1144,7 @@ final class CompanionModel: ObservableObject {
                 return
             }
 
-            guard let plan = appendDraftFlightPlan(selection: selection),
+            guard let plan = appendDraftFlightPlan(number: number, date: date, selection: selection),
                   let planIndex = flightPlans.firstIndex(where: {
                       $0.id == plan.id
                   })
@@ -1209,11 +1214,6 @@ final class CompanionModel: ObservableObject {
             "Nothing found for \(number) on \(dateText): \($0)"
         } ?? "Nothing found for \(number) on \(dateText)."
         renderState = .failed(flightStatusText)
-    }
-
-    private func firstAvailableFlightSlot() -> Int {
-        let used = Set(flightPlans.compactMap(\.deviceSlot))
-        return (0..<4).first { !used.contains($0) } ?? 0
     }
 
     @discardableResult
@@ -2358,12 +2358,9 @@ final class CompanionModel: ObservableObject {
 
     /// Both transports install the complete queue after its route assets.
     private func pushTrackedFlightMapsAndFlags() async throws -> Bool {
-        let capability = try await deviceTrackerSnapshot()
-        guard capability.deviceTrackingSupported else {
-            throw USBConfigurationClient.ClientError.deviceRejected(
-                "Update firmware to enable autonomous flight tracking."
-            )
-        }
+        // Pin this Wi-Fi destination across suspension points; do not use a
+        // capability read from USB to authorize writes to a different board.
+        let deviceHost = self.deviceHost
         let packages = try await preparedFlightPackagesForPush()
         guard !packages.isEmpty, packages.count == flightPlans.count,
               Set(packages.map(\.plan.id)) == Set(flightPlans.map(\.id)) else {
@@ -2401,9 +2398,9 @@ final class CompanionModel: ObservableObject {
             }
             syncProgress = 0.10
             var assets: [USBConfigurationClient.AssetPayload] = []
-            for package in packages {
+            for (index, package) in packages.enumerated() {
                 pushState = .pushing(
-                    "Packing \(package.flight.marketingNumber) maps \(package.slot + 1)/4 for USB-C…"
+                    "Packing \(package.flight.marketingNumber) maps \(index + 1)/\(packages.count) for USB-C…"
                 )
                 assets.append(
                     .init(
@@ -2527,6 +2524,12 @@ final class CompanionModel: ObservableObject {
         do {
             syncProgress = 0.06
             pushState = .pushing("Preparing tracked-flight storage over Wi-Fi…")
+            let capability = try await deviceClient.fetchTracker(host: deviceHost)
+            guard capability.deviceTrackingSupported else {
+                throw USBConfigurationClient.ClientError.deviceRejected("Update firmware to enable autonomous flight tracking.")
+            }
+            try TrackerSlots.validate(packages.map(\.slot), advertised: capability.preparedFlightCapacity)
+            try TrackerSlots.checkQueueBytes(queue.count, advertised: capability.preparedFlightCapacity)
             try await deviceClient.prepareTrackedFlightPackage(host: deviceHost)
             for package in packages {
                 assetIndex += 1
@@ -2651,7 +2654,7 @@ final class CompanionModel: ObservableObject {
                 "Checking cached maps \(planIndex + 1)/\(flightPlans.count)…"
             )
             let cachedAssets: () -> (ImageWriter.DeviceImageAsset, ImageWriter.DeviceImageAsset)? = {
-                guard plan.mapsPreparedAt != nil, let slot = plan.deviceSlot, (0..<4).contains(slot) else { return nil }
+                guard plan.mapsPreparedAt != nil, let slot = plan.deviceSlot, TrackerSlots.valid.contains(slot) else { return nil }
                 let stem = self.flightAssetStem(
                     plan: plan,
                     flightNumber: flight.marketingNumber
@@ -2690,7 +2693,7 @@ final class CompanionModel: ObservableObject {
             }
             guard let refreshedPlan = flightPlans.first(where: { $0.id == plan.id }),
                   refreshedPlan.mapsPreparedAt != nil,
-                  let slot = refreshedPlan.deviceSlot, (0..<4).contains(slot) else {
+                  let slot = refreshedPlan.deviceSlot, TrackerSlots.valid.contains(slot) else {
                 throw CompanionSyncError.unresolvedTrackedFlight
             }
             let stem = flightAssetStem(
@@ -2735,7 +2738,7 @@ final class CompanionModel: ObservableObject {
     /// Builds both projection assets for one scheduled flight. Readiness is
     /// recorded only after both maps and both endpoint flags can be encoded.
     /// This is intentionally independent of the currently displayed flight so
-    /// the four-flight queue can be prepared without making the preview jump.
+    /// the whole queue can be prepared without making the preview jump.
     private func prepareFlightMaps(
         _ planID: UUID,
         updatePreview: Bool
@@ -2751,13 +2754,13 @@ final class CompanionModel: ObservableObject {
             // slot and could later load old bytes from that slot instead.
             if flightPlans[planIndex].deviceSlot == nil {
                 let used = Set(flightPlans.compactMap(\.deviceSlot))
-                guard let free = (0..<4).first(where: { !used.contains($0) }) else {
+                guard let free = TrackerSlots.valid.first(where: { !used.contains($0) }) else {
                     throw TrackedPackageProof.fail("No unclaimed device slot is available.")
                 }
                 flightPlans[planIndex].deviceSlot = free
             }
             let plan = flightPlans[planIndex]
-            guard let slot = plan.deviceSlot, (0..<4).contains(slot),
+            guard let slot = plan.deviceSlot, TrackerSlots.valid.contains(slot),
                   !flightPlans.contains(where: { $0.id != plan.id && $0.deviceSlot == slot }) else {
                 throw TrackedPackageProof.fail("The flight's device slot is invalid or assigned twice.")
             }
@@ -2830,7 +2833,7 @@ final class CompanionModel: ObservableObject {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyyMMdd"
-        let slot = max(0, min(3, plan.deviceSlot ?? 0))
+        let slot = plan.deviceSlot ?? 0
         return "\(number)_\(formatter.string(from: plan.departureDate))_s\(slot)"
     }
 

@@ -1256,7 +1256,7 @@ private struct FlightWorkspace: View {
                     .disabled(model.flightPlans.isEmpty)
                 }
 
-                Text("Store up to four non-overlapping flights. The active flight stays on the tracker until it is reported landed, arrived, or cancelled.")
+                Text("Store up to \(TrackerSlots.maximum) non-overlapping flights. Only one flight is tracked at a time.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

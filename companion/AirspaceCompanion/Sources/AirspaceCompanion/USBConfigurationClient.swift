@@ -182,6 +182,11 @@ struct USBConfigurationClient: Sendable {
                 descriptor: descriptor,
                 pending: &pending
             )
+            let slots = payload.companion.trackedFlights.map(\.deviceSlot)
+            if TrackerSlots.needsExtendedCapacity(slots) {
+                let snapshot = try Self.trackerForWrite(descriptor: descriptor, pending: &pending)
+                try TrackerSlots.validate(slots, advertised: snapshot.preparedFlightCapacity)
+            }
             let data = try Self.transact(
                 descriptor: descriptor,
                 pending: &pending,
@@ -318,7 +323,16 @@ struct USBConfigurationClient: Sendable {
             if launchPackage && !capabilities.contains("LAUNCH1") {
                 throw ClientError.deviceRejected("Update firmware to enable autonomous space launches.")
             }
-            let retainedSlotMask = Self.packageRetainedSlotMask(assets: assets, launchPackage: launchPackage)
+            // Check the actual open descriptor before PREPARE or staging any
+            // files; even a small queue can own the fifth slot after a deletion.
+            var capacity = TrackerSlots.legacy
+            if trackedProof != nil || (launchPackage && capabilities.contains("TRACKER1")) {
+                let snapshot = try Self.trackerForWrite(descriptor: descriptor, pending: &pending)
+                capacity = min(TrackerSlots.maximum, snapshot.preparedFlightCapacity ?? TrackerSlots.legacy)
+                try TrackerSlots.validate(trackedProof?.flights.map(\.slot) ?? [], advertised: capacity)
+                if trackedProof != nil { try TrackerSlots.checkQueueBytes(state.count, advertised: capacity) }
+            }
+            let retainedSlotMask = Self.packageRetainedSlotMask(assets: assets, launchPackage: launchPackage, capacity: capacity)
             try Self.prepareTrackedFlightStorage(
                 descriptor: descriptor,
                 pending: &pending,
@@ -390,8 +404,17 @@ struct USBConfigurationClient: Sendable {
         value.uppercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    static func packageRetainedSlotMask(assets: [AssetPayload], launchPackage: Bool) -> Int {
-        if launchPackage { return 15 }
+    private static func trackerForWrite(descriptor: Int32, pending: inout Data) throws -> DeviceTrackerSnapshot {
+        let response = try transact(descriptor: descriptor, pending: &pending, command: "ASTTRACK:GET\n", timeout: 8)
+        let snapshot = try JSONDecoder().decode(DeviceTrackerSnapshot.self, from: response)
+        guard snapshot.deviceTrackingSupported else {
+            throw ClientError.deviceRejected("Update firmware to enable autonomous flight tracking.")
+        }
+        return snapshot
+    }
+
+    static func packageRetainedSlotMask(assets: [AssetPayload], launchPackage: Bool, capacity: Int) -> Int {
+        if launchPackage { return (1 << capacity) - 1 }
         return assets.reduce(0) { mask, asset in
             guard let slot = assetSlot(asset.name) else { return mask }
             return mask | (1 << slot)
@@ -539,7 +562,7 @@ struct USBConfigurationClient: Sendable {
     private static func assetSlot(_ name: String) -> Int? {
         guard let suffix = name.split(separator: "_").last,
               let slot = Int(suffix),
-              (0 ... 3).contains(slot)
+              TrackerSlots.valid.contains(slot)
         else {
             return nil
         }

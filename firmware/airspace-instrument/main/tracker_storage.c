@@ -7,6 +7,7 @@
 #define V2_MAGIC 0x54524b32U
 #define V1_BYTES 13464U
 #define V1_STRIDE 3360U
+#define V1_SLOTS 4U  /* Fixed-width 0.1.4 disk image, regardless of current capacity. */
 #define NONE 65535U
 
 /* V2 writes these fields consecutively in this fixed order. The V1 offsets
@@ -99,7 +100,7 @@ bool app_tracker_store_read(FILE *f, tracker_store_t *s)
     if (!read_h(f, header, sizeof(header), &h)) return false;
     bool old = header[0] == V1_MAGIC && header[1] == V1_BYTES;
     if ((!old && (header[0] != V2_MAGIC || header[1] != 2)) ||
-        header[2] > APP_TRACKER_SLOTS || (header[3] != UINT32_MAX && header[3] >= header[2])) return false;
+        header[2] > (old ? V1_SLOTS : APP_TRACKER_SLOTS) || (header[3] != UINT32_MAX && header[3] >= header[2])) return false;
     memset(s, 0, sizeof(*s));
     s->count = header[2]; s->active = (int32_t)header[3];
     if (!old && !read_h(f, &s->asset_generation, sizeof(s->asset_generation), &h)) return false;
@@ -118,13 +119,13 @@ bool app_tracker_store_read(FILE *f, tracker_store_t *s)
         if (old && !skip(f, V1_STRIDE - cursor, &h)) return false;
         if (flight->origin_zone.count > APP_TRACKER_ZONE_STEPS ||
             flight->destination_zone.count > APP_TRACKER_ZONE_STEPS ||
-            flight->display.tracked_flight_slot >= APP_TRACKER_SLOTS ||
+            flight->display.tracked_flight_slot >= (old ? V1_SLOTS : APP_TRACKER_SLOTS) ||
             flight->display.tracked_route_point_count > APP_REMOTE_TRACKED_ROUTE_MAX_POINTS) return false;
         /* Legacy checkedUnix included unsuccessful attempts. A v0.1.4 queue
          * can prove its sample time, but not its last schedule success. */
         if (old) flight->checked_unix = flight->position_unix;
     }
-    if (old && !skip(f, (APP_TRACKER_SLOTS - s->count) * V1_STRIDE, &h)) return false;
+    if (old && !skip(f, (V1_SLOTS - s->count) * V1_STRIDE, &h)) return false;
     if (fread(&stored, 1, sizeof(stored), f) != sizeof(stored) || stored != h) return false;
     if (old && fread(&stored, 1, sizeof(stored), f) != sizeof(stored)) return false; /* tail padding */
     return fgetc(f) == EOF && !ferror(f);

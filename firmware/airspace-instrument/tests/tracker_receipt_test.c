@@ -9,11 +9,11 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #define MAP_STORAGE_BASE_PATH "."
-#define TRACKED_FLIGHT_SLOT_COUNT 4
 #define portMAX_DELAY 1
 static tracker_store_t fake_store, *store=&fake_store;
 static uint32_t generation;
@@ -22,7 +22,17 @@ static atomic_bool banks_ready;
 static int mutex=1, lock_count, stats, io_error, swap_after_stat;
 static void xSemaphoreTake(int m,int limit) { assert(m && limit && !lock_count); lock_count=1; }
 static void xSemaphoreGive(int m) { assert(m && lock_count); lock_count=0; }
-static int tracked_flight_slot_clamped(int s) { return (s>=0 && s<4)?s:0; }
+#include "receipt_slot.inc"
+typedef int esp_err_t;
+typedef const char httpd_req_t;
+enum { ESP_OK=0, ESP_ERR_NOT_FOUND=1 };
+static int active_tracked_flight_slot(void) { return 2; }
+static esp_err_t httpd_req_get_url_query_str(const char *q,char *buf,size_t n) {
+    if (!q) return ESP_ERR_NOT_FOUND;
+    if (strlen(q)>=n) return 2;
+    strcpy(buf,q); return ESP_OK;
+}
+#include "receipt_http_slot.inc"
 static int checked_stat(const char *p,struct stat *st) {
     assert(lock_count==0); stats++;
     if (swap_after_stat && stats==1) generation++; /* concurrent queue commit */
@@ -71,10 +81,16 @@ static void asset(const char *p,size_t n)
 }
 int main(void)
 {
+    assert(route_slot_from_request(NULL)==2 && route_slot_from_request("view=globe")==2 &&
+           route_slot_from_request("view=frame&slot=4")==4 && route_slot_from_request("slot=0&view=globe")==0);
+    const char *bad[]={"slot=5","slot=","slot","slot=2&slot=3","slot=xx","slot=-1","slot=4.0",
+        "view=globe&slot=45555555555555555555555555555555555555555555555555555555555555"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) assert(route_slot_from_request(bad[i])==-1);
     assert(!app_tracker_snapshot() && !lock_count);
     ready=true; atomic_store(&banks_ready,true); store->active=-1;
     cJSON *r=app_tracker_snapshot(); assert(r && cJSON_IsArray(field(r,"preparedSlots")));
-    assert(cJSON_GetArraySize(field(r,"preparedSlots"))==0 && !field(r,"deviceSlot") && !stats); cJSON_Delete(r);
+    assert(cJSON_GetArraySize(field(r,"preparedSlots"))==0 && !field(r,"deviceSlot") && !stats);
+    assert(number(r,"preparedFlightCapacity")==5); cJSON_Delete(r);
     store->count=2; store->active=1;
     store->flights[0].display.tracked_flight_slot=2; strcpy(store->flights[0].plan_id,"plan-a");
     strcpy(store->flights[0].display.tracked_flight_number,"AA11");
@@ -101,6 +117,17 @@ int main(void)
     a=field(r,"preparedSlots"); assert(cJSON_GetArraySize(a)==4);
     assert(number(cJSON_GetArrayItem(a,3),"deviceSlot")==3 && !number(cJSON_GetArrayItem(a,2),"routeFlagMask"));
     cJSON_Delete(r);
+    store->count=5; store->active=4; store->flights[4].display.tracked_flight_slot=4;
+    strcpy(store->flights[4].plan_id,"plan-e");
+    store->asset_generation|=0x90000; /* high bit 19: fifth destination flag */
+    asset("rg4.alt",APP_REMOTE_MAP_BYTES); asset("rf4.rgb",APP_REMOTE_MAP_BYTES);
+    asset("fo4.rgb",APP_REMOTE_ROUTE_FLAG_BYTES); asset("fd4.alt",APP_REMOTE_ROUTE_FLAG_BYTES);
+    stats=0; r=app_tracker_snapshot();
+    assert(r && stats==20 && number(r,"preparedFlightCount")==5 && number(r,"deviceSlot")==4);
+    a=field(r,"preparedSlots"); assert(cJSON_GetArraySize(a)==5); x=cJSON_GetArrayItem(a,4);
+    assert(number(x,"deviceSlot")==4 && number(x,"routeMapMask")==3 && number(x,"routeFlagMask")==3 &&
+           !strcmp(field(x,"planId")->valuestring,"plan-e")); cJSON_Delete(r);
+    store->count=6; assert(!app_tracker_snapshot()); store->count=5;
     io_error=1; assert(!app_tracker_snapshot() && !lock_count); io_error=0;
     swap_after_stat=1;stats=0; assert(!app_tracker_snapshot() && !lock_count); swap_after_stat=0;
     store->flights[1].display.tracked_flight_slot=2; assert(!app_tracker_snapshot()); /* no duplicate slots */

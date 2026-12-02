@@ -50,7 +50,8 @@ final class DeviceLaunchTests: XCTestCase {
         XCTAssertTrue(SharedConfiguration.Ownership.standard.companion.contains("launchAgencies"))
     }
     func testUSBLaunchPackagePreservesEveryTrackedFlightSlot() {
-        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: [], launchPackage: true), 15)
-        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: [], launchPackage: false), 0)
+        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: [], launchPackage: true, capacity: 4), 15)
+        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: [], launchPackage: true, capacity: 5), 31)
+        XCTAssertEqual(USBConfigurationClient.packageRetainedSlotMask(assets: [], launchPackage: false, capacity: 5), 0)
     }
 }

@@ -66,11 +66,12 @@ int main(void)
     assert(!app_storage_can_replace(1, 0, UINT64_MAX));
     assert(!app_storage_can_replace(UINT64_MAX, 1, map));
     uint32_t bank=0x1234;
-    /* Simulate interruption after each of the first 15 assets arrived:
+    /* Simulate interruption through every file of a full five-flight package:
      * the durable mask must stay byte-for-byte unchanged on every failure. */
-    for (unsigned n=0;n<16;n++) {
+    assert(APP_TRACKER_ALL_ASSETS==0xfffff && APP_TRACKER_ALL_SLOTS==0x1f);
+    for (unsigned n=0;n<20;n++) {
         unsigned partial=(1U<<n)-1;
-        assert(!app_route_package_next(bank,0xffff,partial,partial,&bank));
+        assert(!app_route_package_next(bank,APP_TRACKER_ALL_ASSETS,partial,partial,&bank));
         assert(bank==0x1234);
     }
     assert(app_route_package_next(bank,0xffff,0xffff,0x3012,&bank));
@@ -78,6 +79,13 @@ int main(void)
     uint32_t committed=bank;
     assert(app_route_package_next(bank,0xffff,0xffff,0,&bank) && bank==committed);
     assert(!app_route_package_next(bank,0xf,0xf,0xff,&bank) && bank==committed);
+    /* Adding only the fifth flight, including its high (19th) bit, never
+     * flips an existing bank. Invalid sixth slot cannot affect any commit. */
+    assert(app_route_package_next(bank,0xfffff,0xfffff,0xf0000,&bank) && bank==(committed|0xf0000U));
+    committed=bank;
+    assert(!app_route_package_next(bank,0xffffff,0xffffff,0,&bank) && bank==committed);
+    assert(!app_route_package_next(bank,0xfffff,0xffffff,0x100000,&bank) && bank==committed);
+    assert(app_route_package_next(bank,0xffff,0xffff,0,&bank) && bank==(committed&0xffff));
     assert(app_route_package_next(bank,0,0,0,&bank) && bank==0);
     puts("Storage policy tests passed (fail-closed formatting, migration, reserve, atomic selection).");
 }

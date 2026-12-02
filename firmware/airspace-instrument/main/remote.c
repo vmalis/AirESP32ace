@@ -66,7 +66,8 @@ static const char *TAG = "airspace_remote";
 #define SHARED_CONFIG_PATH MAP_STORAGE_BASE_PATH "/config.jsn"
 #define SHARED_CONFIG_TEMP_PATH MAP_STORAGE_BASE_PATH "/config.tmp"
 #define SHARED_CONFIG_SCHEMA_VERSION 1
-#define USB_CONFIG_LINE_MAX (24 * 1024)
+#define STATE_JSON_MAX (30 * 1024)
+#define USB_CONFIG_LINE_MAX (STATE_JSON_MAX + sizeof(USB_STATE_SET_PREFIX))
 #define USB_FILE_DECODE_BUFFER_SIZE (12 * 1024)
 #define USB_CONFIG_SET_PREFIX "ASTCFG:SET:"
 #define USB_CONFIG_GET_COMMAND "ASTCFG:GET"
@@ -121,12 +122,6 @@ static const char *TAG = "airspace_remote";
     offsetof(app_remote_status_t, tracked_flight_origin_terminal)
 #define TRACKED_STATE_V10_PAYLOAD_BYTES \
     offsetof(app_remote_status_t, tracked_flight_slot)
-#define TRACKED_FLIGHT_SLOT_COUNT 4
-#define TRACKED_ASSET_MANIFEST_PATH MAP_STORAGE_BASE_PATH "/tfh.bin"
-#define TRACKED_ASSET_MANIFEST_TEMP_PATH MAP_STORAGE_BASE_PATH "/tfh.tmp"
-#define TRACKED_ASSET_MANIFEST_MAGIC 0x5446414dUL
-#define TRACKED_ASSET_MANIFEST_VERSION 1U
-#define TRACKED_ASSET_KIND_COUNT 4
 
 static app_remote_status_t *status;
 static bool tracker_owns_display;
@@ -288,13 +283,6 @@ typedef enum {
     USB_FILE_FLAG_ORIGIN,
     USB_FILE_FLAG_DESTINATION,
 } usb_file_kind_t;
-
-typedef struct {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t reserved;
-    uint32_t hashes[TRACKED_FLIGHT_SLOT_COUNT][TRACKED_ASSET_KIND_COUNT];
-} tracked_asset_manifest_t;
 
 typedef struct {
     usb_file_kind_t kind;
@@ -514,7 +502,7 @@ static void selected_location_key(char *out, size_t out_size)
 
 static int tracked_flight_slot_clamped(int slot)
 {
-    return slot >= 0 && slot < TRACKED_FLIGHT_SLOT_COUNT ? slot : 0;
+    return slot >= 0 && slot < APP_TRACKER_SLOTS ? slot : 0;
 }
 
 /* Map rendering runs below the Tracker UI on a 16 KiB LVGL stack. Taking a
@@ -580,7 +568,7 @@ static void route_flag_path_for_slot_endpoint(int slot,
 
 bool app_remote_committed_slot_masks(unsigned slot,uint32_t banks,unsigned *maps,unsigned *flags)
 {
-    if (!atomic_load(&banks_ready) || slot>=TRACKED_FLIGHT_SLOT_COUNT || !maps || !flags) return false;
+    if (!atomic_load(&banks_ready) || slot>=APP_TRACKER_SLOTS || !maps || !flags) return false;
     unsigned present=0;
     for (unsigned i=0;i<4;i++) {
         char path[48]; struct stat st;
@@ -1368,13 +1356,17 @@ static int route_endpoint_index_from_request(httpd_req_t *req)
 static int route_slot_from_request(httpd_req_t *req)
 {
     char query[64];
-    char value[8];
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
-        httpd_query_key_value(query, "slot", value, sizeof(value)) != ESP_OK) {
-        return active_tracked_flight_slot();
+    esp_err_t err=httpd_req_get_url_query_str(req,query,sizeof(query));
+    if (err==ESP_ERR_NOT_FOUND) return active_tracked_flight_slot();
+    if (err!=ESP_OK) return -1; /* Never redirect a truncated slot to the active flight. */
+    int slot=-1;
+    char *save=NULL;
+    for (char *p=strtok_r(query,"&",&save); p; p=strtok_r(NULL,"&",&save)) {
+        if (strncasecmp(p,"slot",4)!=0 || (p[4] && p[4]!='=')) continue;
+        if (slot>=0 || p[4]!='=' || p[5]<'0' || p[5]>='0'+APP_TRACKER_SLOTS || p[6]) return -1;
+        slot=p[5]-'0';
     }
-    const int slot = atoi(value);
-    return slot >= 0 && slot < TRACKED_FLIGHT_SLOT_COUNT ? slot : -1;
+    return slot>=0 ? slot : active_tracked_flight_slot();
 }
 
 static void radar_location_key_from_request(httpd_req_t *req, char *key, size_t key_size)
@@ -1408,7 +1400,7 @@ static char *read_request_body(httpd_req_t *req, size_t max_len)
         return NULL;
     }
 
-    char *body = (char *)heap_caps_calloc(1, req->content_len + 1, MALLOC_CAP_8BIT);
+    char *body = (char *)heap_caps_calloc(1, req->content_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (body == NULL) {
         return NULL;
     }
@@ -2328,6 +2320,13 @@ static esp_err_t apply_shared_config_root(
     const cJSON *radar_locations = cJSON_IsObject(companion)
         ? cJSON_GetObjectItemCaseSensitive(companion, "radarLocations")
         : NULL;
+    /* A settings-only sync must not report success for a schedule the
+     * Tracker could never install. Older payloads can omit trackedFlights. */
+    const cJSON *plans = cJSON_GetObjectItemCaseSensitive(companion, "trackedFlights");
+    if (plans && (!cJSON_IsArray(plans) || cJSON_GetArraySize(plans) > APP_TRACKER_SLOTS)) {
+        if (error && error_size) snprintf(error, error_size, "invalid flight list; capacity is %u", (unsigned)APP_TRACKER_SLOTS);
+        return ESP_ERR_INVALID_ARG;
+    }
     const cJSON *launch_agencies = cJSON_GetObjectItemCaseSensitive(companion, "launchAgencies");
     if (launch_agencies && !app_launch_agencies(launch_agencies, &next.launch_agency_mask)) {
         snprintf(error, error_size, "invalid launch agencies");
@@ -2666,7 +2665,7 @@ static void usb_restore_interrupted_file(const char *final_path)
 static void usb_restore_interrupted_files(void)
 {
     char path[96];
-    for (int slot = 0; slot < TRACKED_FLIGHT_SLOT_COUNT; slot++) {
+    for (int slot = 0; slot < APP_TRACKER_SLOTS; slot++) {
         for (int view = 0; view < APP_REMOTE_ROUTE_MAP_VIEW_COUNT; view++) {
             route_map_path_for_slot_view(slot, view, path, sizeof(path));
             usb_restore_interrupted_file(path);
@@ -2679,14 +2678,14 @@ static void usb_restore_interrupted_files(void)
 }
 
 /* Bank 0 is the original .rgb filename for in-place v0.1.4 upgrades.
- * The durable queue stores 16 bits selecting each slot's two maps/two flags.
+ * The durable queue stores one 32-bit selector for every slot's two maps/two flags.
  * Unchanged assets are reused. Never erase the active bank to make space. */
 static void other_bank(char *path) {
     char *ext = strrchr(path,'.');
     if (ext) memcpy(ext, !strcmp(ext,".rgb") ? ".alt" : ".rgb", 5);
 }
 static void reap_banks(unsigned live_slots) {
-    for (int slot=0; slot<4; ++slot) for (int i=0;i<4;++i) {
+    for (int slot=0; slot<APP_TRACKER_SLOTS; ++slot) for (int i=0;i<APP_TRACKER_ASSETS_PER_SLOT;++i) {
         char path[96];
         if(i<2) route_map_path_for_slot_view(slot,i,path,sizeof(path));
         else route_flag_path_for_slot_endpoint(slot,i-2,path,sizeof(path));
@@ -2703,7 +2702,7 @@ static bool prepare_tracked_flight_storage(int owner) {
     if (!atomic_compare_exchange_strong(&package_owner,&previous,owner)) return false;
     atomic_store(&package_activity,now);
     staged_files=confirmed_files=0;
-    reap_banks(0xf);
+    reap_banks(APP_TRACKER_ALL_SLOTS);
     return true;
 }
 static bool file_hash_matches(const char *path, size_t expected, uint32_t hash) {
@@ -2727,7 +2726,7 @@ static bool usb_file_name_slot(const char *name,
     if (strncmp(name, base, base_length) != 0 ||
         name[base_length] != '_' ||
         name[base_length + 1] < '0' ||
-        name[base_length + 1] >= '0' + TRACKED_FLIGHT_SLOT_COUNT ||
+        name[base_length + 1] >= '0' + APP_TRACKER_SLOTS ||
         name[base_length + 2] != '\0') {
         return false;
     }
@@ -3243,7 +3242,7 @@ static void usb_state_set(const char *body)
     /* A transport-level ACK is not enough for tracked-flight packages: the
      * Mac must be able to prove that the firmware retained the intended
      * flight after parsing, persistence, and slot selection. */
-    /* Assets arrive before state because the state chooses which of the four
+    /* Assets arrive before state because the state chooses which of the
      * flight slots is active. Re-index that selected slot after applying the
      * state even when the slot number did not change. Without this pass a
      * same-slot USB refresh could retain an empty/stale mask and acknowledge
@@ -3496,7 +3495,7 @@ static void usb_config_process_line(char *line)
             char *mask_end = NULL;
             const unsigned long parsed = strtoul(mask_text + 1, &mask_end, 16);
             if (mask_end == mask_text + 1 || *mask_end != '\0' ||
-                parsed >= (1UL << TRACKED_FLIGHT_SLOT_COUNT)) {
+                parsed > APP_TRACKER_ALL_SLOTS) {
                 usb_config_send(USB_FILE_ERROR_PREFIX, "invalid retained slot mask");
                 return;
             }
@@ -3683,6 +3682,7 @@ static void usb_config_task(void *arg)
         return;
     }
     size_t used = 0;
+    bool discard_line = false;
     int64_t last_binary_yield_us = esp_timer_get_time();
     while (true) {
         /* Drain native USB in page-sized blocks. The previous 256-byte reads
@@ -3713,18 +3713,22 @@ static void usb_config_task(void *arg)
             const char character = (char)input[index];
             index++;
             if (character == '\n') {
-                line[used] = '\0';
-                usb_config_process_line(line);
+                if (!discard_line) {
+                    line[used] = '\0';
+                    usb_config_process_line(line);
+                }
+                discard_line = false;
                 used = 0;
                 continue;
             }
-            if (character == '\r') {
+            if (discard_line || character == '\r') {
                 continue;
             }
             if (used + 1 < USB_CONFIG_LINE_MAX) {
                 line[used++] = character;
             } else {
                 used = 0;
+                discard_line = true;
                 usb_config_send(USB_CONFIG_ERROR_PREFIX, "config command too large");
             }
         }
@@ -4162,7 +4166,9 @@ bool app_remote_decode_state(const cJSON *root, app_remote_status_t *out)
     app_remote_status_t next = *out;
     const cJSON *flight_slot =
         cJSON_GetObjectItemCaseSensitive(root, "deviceSlot");
-    if (cJSON_IsNumber(flight_slot)) {
+    if (flight_slot) {
+        if (!cJSON_IsNumber(flight_slot) || flight_slot->valuedouble != flight_slot->valueint ||
+            flight_slot->valueint < 0 || flight_slot->valueint >= APP_TRACKER_SLOTS) return false;
         const uint8_t previous_slot = next.tracked_flight_slot;
         next.tracked_flight_slot = (uint8_t)tracked_flight_slot_clamped(
             flight_slot->valueint);
@@ -4588,10 +4594,11 @@ static esp_err_t apply_state_root(cJSON *root,int origin)
     if (cJSON_HasObjectItem(root, "trackerQueue")) {
         cJSON *queue = cJSON_GetObjectItemCaseSensitive(root,"trackerQueue"), *item;
         unsigned mask=0,slots=0;
-        if (!cJSON_IsArray(queue)) return ESP_ERR_INVALID_ARG;
+        if (!cJSON_IsArray(queue) || cJSON_GetArraySize(queue)>APP_TRACKER_SLOTS) return ESP_ERR_INVALID_ARG;
         cJSON_ArrayForEach(item,queue) {
             cJSON *s=cJSON_GetObjectItemCaseSensitive(item,"deviceSlot");
-            if (!cJSON_IsNumber(s) || s->valueint<0 || s->valueint>=4) return ESP_ERR_INVALID_ARG;
+            if (!cJSON_IsNumber(s) || s->valuedouble!=s->valueint ||
+                s->valueint<0 || s->valueint>=APP_TRACKER_SLOTS || (slots & (1U<<s->valueint))) return ESP_ERR_INVALID_ARG;
             slots |= 1U<<s->valueint; mask |= 15U<<(4*s->valueint);
         }
         int owner=atomic_load(&package_owner);
@@ -4637,12 +4644,12 @@ static esp_err_t apply_state_root(cJSON *root,int origin)
 static esp_err_t state_post_handler(httpd_req_t *req)
 {
     if (!authorize_request(req)) return ESP_FAIL;
-    char *body = read_request_body(req, 20 * 1024);
+    char *body = read_request_body(req, STATE_JSON_MAX);
     if (body == NULL) {
         httpd_resp_send_err(
             req,
             HTTPD_400_BAD_REQUEST,
-            "state JSON must be 1..20480 bytes");
+            "state JSON must be 1..30720 bytes");
         return ESP_FAIL;
     }
 
@@ -4801,7 +4808,7 @@ static esp_err_t stage_wifi_asset(httpd_req_t *req,int slot,int kind) {
     atomic_store(&package_activity, xTaskGetTickCount());
     const size_t expected=kind<2?APP_REMOTE_MAP_BYTES:APP_REMOTE_ROUTE_FLAG_BYTES;
     char header[9]={0},path[96];
-    if (slot<0 || slot>3 || kind<0 || kind>3 || req->content_len!=expected ||
+    if (slot<0 || slot>=APP_TRACKER_SLOTS || kind<0 || kind>=APP_TRACKER_ASSETS_PER_SLOT || req->content_len!=expected ||
         httpd_req_get_hdr_value_str(req,"X-Asset-FNV32",header,sizeof(header))!=ESP_OK ||
         strlen(header)!=8 || strspn(header,"0123456789abcdefABCDEF")!=8) {
         httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid tracked asset"); return ESP_FAIL;
@@ -4865,7 +4872,7 @@ static esp_err_t map_post_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     if (slot < 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "flight slot must be 0..3");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid flight slot");
         return ESP_FAIL;
     }
     return stage_wifi_asset(req,slot,view_index);

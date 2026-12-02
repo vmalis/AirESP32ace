@@ -1,10 +1,10 @@
 # AirESP32ace for macOS
 
-`AirESP32ace-macOS.zip` contains **AirESP32ace.app v0.1.6** for Apple-silicon Macs running **macOS 15 or newer**. It includes the matching `AirESP32ace_291126_v04.bin` firmware, bootloader, partition table, native renderer, and self-contained USB flashing/NVS helper. The receiving Mac does not need Python, ESP-IDF, Homebrew, or Xcode.
+`AirESP32ace-macOS.zip` contains **AirESP32ace.app v0.1.7** for Apple-silicon Macs running **macOS 15 or newer**. It includes the matching `AirESP32ace_011226_v05.bin` firmware, bootloader, partition table, native renderer, and self-contained USB flashing/NVS helper. The receiving Mac does not need Python, ESP-IDF, Homebrew, or Xcode.
 
 Update both app and device firmware. Launch and tracked-flight updates now run on the ESP32; the companion prescribes programs/flights and reads the device's live state. Existing launch artwork can be retained. See [autonomous space launches](../../docs/autonomous-space-launches.md).
 
-Version 0.1.6 uses the airports’ time zones for timetable-only bookings, displays accented airport city names in the shared preview, and follows the device’s corrected queue order when a previous departure remains unconfirmed. To keep existing content, use **Update Firmware**. If wireless control is needed and this Mac is not paired, use **Pair This Mac** over USB; pairing a different Mac replaces the previous authorization.
+Version 0.1.7 supports five prepared flights on matching firmware. Existing four-flight schedules keep their slot assignments on upgrade. To keep existing content, use **Update Firmware**. If wireless control is needed and this Mac is not paired, use **Pair This Mac** over USB; pairing a different Mac replaces the previous authorization.
 
 FlightAware Personal-tier validation, blank-key preservation, and the portable setup tools from v0.1.3 remain included. After **Set Up New Device**, enter the device's assigned IP under Settings and choose **Install device content**. **Update Firmware** preserves existing settings and artwork. Charlotte and Columbia (South Carolina) are optional replacements within the eight-city limit.
 

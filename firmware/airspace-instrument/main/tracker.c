@@ -551,6 +551,7 @@ cJSON *app_tracker_snapshot(void)
     if (!ready || count>APP_TRACKER_SLOTS || active>=((int)count) ||
         !cJSON_AddNumberToObject(root,"queueRevision",revision) ||
         !cJSON_AddNumberToObject(root,"assetGeneration",banks) ||
+        !cJSON_AddNumberToObject(root,"preparedFlightCapacity",APP_TRACKER_SLOTS) ||
         !cJSON_AddNumberToObject(root,"preparedFlightCount",count)) {
         xSemaphoreGive(mutex); cJSON_Delete(root); return NULL;
     }
