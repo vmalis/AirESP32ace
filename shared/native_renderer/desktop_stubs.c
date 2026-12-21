@@ -703,7 +703,7 @@ void app_network_get_status(app_network_status_t *status)
         sizeof(status->configured_ssid),
         desktop_config.wifi_profiles[
             desktop_config.active_wifi_profile].ssid);
-    desktop_copy(status->ip, sizeof(status->ip), "192.168.1.84");
+    desktop_copy(status->ip, sizeof(status->ip), "192.0.2.25");
     desktop_copy(
         status->location_key,
         sizeof(status->location_key),

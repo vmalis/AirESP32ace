@@ -3429,6 +3429,7 @@ static void usb_config_process_line(char *line)
             "{\"deviceId\":\"%02X%02X%02X%02X%02X%02X\",\"elfSHA256\":\"%s\","
             "\"firmwareVersion\":\"%.31s\",\"ip\":\"%.15s\",\"bootId\":%lu,\"uptimeSeconds\":%lld,"
             "\"wifiState\":\"%s\",\"style\":\"%s\",\"psramFreeKB\":%u,\"psramLargestKB\":%u,"
+            "\"wifiEpoch\":%lu,\"wifiRejoins\":%lu,\"transportStage\":%d,\"rssi\":%d,\"clockReady\":%d,"
             "\"internalFreeKB\":%u,\"internalLargestKB\":%u,\"spaceAssetLoadFailures\":%lu,"
             "\"trackedFlightValid\":%s,\"routeMapMask\":%lu,\"routeFlagMask\":%lu,"
             "\"renderedPage\":\"%s\",\"uiHeartbeat\":%lu,\"aircraftFetchedUnix\":%d,"
@@ -3438,6 +3439,8 @@ static void usb_config_process_line(char *line)
             (unsigned long)boot_id,(long long)(esp_timer_get_time()/1000000),
             app_wifi_state_text(net.wifi_state),style,(unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024),
             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)/1024),
+            (unsigned long)net.connection_epoch,(unsigned long)net.recovery_count,(int)net.last_transport,net.rssi,
+            (int)net.time_synced,
             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)/1024),
             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)/1024),
             (unsigned long)space_asset_load_failures, valid?"true":"false",(unsigned long)maps,(unsigned long)flags,

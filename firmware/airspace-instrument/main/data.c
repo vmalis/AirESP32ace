@@ -28,6 +28,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
@@ -966,6 +967,46 @@ static esp_err_t provider_header(esp_http_client_event_t *event)
     return ESP_OK;
 }
 
+/* Count independent providers, not URLs. Token and state requests share a
+ * provider, as do both weather endpoints. Never retain the URL/query. */
+static app_net_provider_t provider_family(const char *url)
+{
+#define FROM_ORIGIN(origin) (!strncmp(url, origin "/", sizeof(origin "/") - 1))
+    if (FROM_ORIGIN("https://opensky-network.org") ||
+        FROM_ORIGIN("https://auth.opensky-network.org")) return APP_NET_SKY;
+    if (FROM_ORIGIN("https://api.airplanes.live")) return APP_NET_BACKUP;
+    if (FROM_ORIGIN("https://api.open-meteo.com") ||
+        FROM_ORIGIN("https://air-quality-api.open-meteo.com")) return APP_NET_WEATHER;
+#undef FROM_ORIGIN
+    return APP_NET_OTHER;
+}
+
+static app_net_result_t provider_connect_error(esp_http_client_handle_t client, esp_err_t err)
+{
+    /* open() also prepares and sends headers. Only a failed connect is
+     * evidence of a broken path. Read both IDF error slots before cleanup. */
+    if (err == ESP_ERR_NO_MEM) return APP_NET_LOCAL;
+    if (err != ESP_ERR_HTTP_CONNECT) return APP_NET_UNKNOWN;
+    const int socket_error = esp_http_client_get_errno(client);
+    int tls_code = 0, flags = 0;
+    const esp_err_t cause = esp_http_client_get_and_clear_last_tls_error(client, &tls_code, &flags);
+    if (cause == ESP_ERR_NO_MEM || cause == ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET ||
+        cause == ESP_ERR_ESP_TLS_SOCKET_SETOPT_FAILED || socket_error == ENOMEM ||
+        socket_error == ENOBUFS || socket_error == EMFILE || socket_error == ENFILE)
+        return APP_NET_LOCAL;
+    if (flags || tls_code || cause == ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED)
+        return APP_NET_TLS;
+    if (cause == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME) return APP_NET_DNS;
+    if (cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) return APP_NET_TIMEOUT;
+    if (cause == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST || cause == ESP_OK) {
+        if (socket_error == ETIMEDOUT) return APP_NET_TIMEOUT;
+        if (socket_error == ENETDOWN || socket_error == ENETUNREACH ||
+            socket_error == EHOSTUNREACH ||
+            (cause != ESP_OK && socket_error == 0)) return APP_NET_TCP;
+    }
+    return APP_NET_UNKNOWN;
+}
+
 static char *http_request_with_timeout(const char *url,
                                        const char *method,
                                        const char *request_body,
@@ -1034,9 +1075,14 @@ static char *http_request_with_timeout(const char *url,
     }
 
     const int request_body_len = request_body != NULL ? strlen(request_body) : 0;
+    const uint32_t epoch = app_network_epoch();
     esp_err_t err = esp_http_client_open(client, request_body_len);
+    /* A completed TLS connection proves reachability even when a provider
+     * subsequently rejects a key or rate-limits this request. */
+    const app_net_result_t result = err == ESP_OK ? APP_NET_OK : provider_connect_error(client, err);
+    app_network_report_transport(epoch, provider_family(url), result);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Provider connection failed: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "Provider connection failed: %s stage=%d", esp_err_to_name(err), (int)result);
         esp_http_client_cleanup(client);
         heap_caps_free(body);
         return NULL;
@@ -2776,7 +2822,7 @@ static void weather_forecast_day_name(const char *date, char output[4])
     copy_string(output, 4, days[value.tm_wday]);
 }
 
-static bool fetch_weather_current(app_data_status_t *next, const app_config_t *cfg)
+static bool fetch_weather_current(app_data_status_t *next, const app_config_t *cfg, bool *no_response)
 {
     char url[768];
     snprintf(url,
@@ -2795,6 +2841,7 @@ static bool fetch_weather_current(app_data_status_t *next, const app_config_t *c
     int code = 0;
     char *body = http_get(url, FETCH_MEDIUM_MAX, &code);
     if (body == NULL || code < 200 || code >= 300) {
+        *no_response = code == 0;
         ESP_LOGW(TAG, "Open-Meteo weather failed, code=%d", code);
         heap_caps_free(body);
         return false;
@@ -3864,9 +3911,16 @@ static bool fetch_aircraft_airplanes_live(app_data_status_t *next,
     const double response_now = json_flexible_number(
         object_item(root, "now"),
         (double)time(NULL));
-    const int response_unix = (int)(response_now > 100000000000.0
+    const double response_seconds = (response_now > 100000000000.0
         ? response_now / 1000.0
         : response_now);
+    if (!isfinite(response_seconds) || response_seconds < 1 || response_seconds > INT_MAX) {
+        heap_caps_free(candidates);
+        cJSON_Delete(root);
+        return false;
+    }
+    const int response_unix = (int)response_seconds;
+    const time_t observed_at = time(NULL);
     int candidate_count = 0;
     int accepted_rows = 0;
     for (int index = 0; index < total; index++) {
@@ -3884,7 +3938,7 @@ static bool fetch_aircraft_airplanes_live(app_data_status_t *next,
             json_flexible_number(object_item(row, "seen"), 0.0));
         if (!isfinite(aircraft_lat) ||
             !isfinite(aircraft_lon) ||
-            seen_position > AIRCRAFT_STALE_SECONDS) {
+            !isfinite(seen_position) || seen_position < 0 || seen_position > AIRCRAFT_STALE_SECONDS) {
             continue;
         }
 
@@ -3927,6 +3981,7 @@ static bool fetch_aircraft_airplanes_live(app_data_status_t *next,
             ? (float)(vertical_rate * 0.00508)
             : 0.0f;
         aircraft.position_unix = response_unix - (int)lround(seen_position);
+        if (!app_aircraft_position_current(aircraft.position_unix, observed_at)) continue;
         aircraft.contact_unix = aircraft.position_unix;
         aircraft.distance_nm = distance_nm(
             lat,
@@ -4000,8 +4055,9 @@ static bool fetch_aircraft_airplanes_live(app_data_status_t *next,
     return published;
 }
 
-static bool fetch_aircraft(app_data_status_t *next, const app_config_t *cfg)
+static bool fetch_aircraft(app_data_status_t *next, const app_config_t *cfg, bool *no_response)
 {
+    *no_response = false;
     const double lat = atof(cfg->location_lat);
     const double lon = atof(cfg->location_lon);
     const float radius_miles = read_aircraft_radius_miles();
@@ -4052,12 +4108,16 @@ static bool fetch_aircraft(app_data_status_t *next, const app_config_t *cfg)
     if (body == NULL || code < 200 || code >= 300) {
         ESP_LOGW(TAG, "Aircraft states failed, code=%d", code);
         heap_caps_free(body);
-        return fetch_aircraft_airplanes_live(
+        bool fallback = fetch_aircraft_airplanes_live(
             next,
             lat,
             lon,
             radius_miles,
             max_distance_nm);
+        /* A backup timeout must not turn a primary HTTP rejection into
+         * permission to retry early (or vice versa). */
+        *no_response = !fallback && code == 0 && next->aircraft_http_status == 0;
+        return fallback;
     }
 
     cJSON *root = cJSON_Parse(body);
@@ -4081,7 +4141,8 @@ static bool fetch_aircraft(app_data_status_t *next, const app_config_t *cfg)
         return false;
     }
     const int total = cJSON_GetArraySize(states);
-    const int response_time_unix = json_int(root, "time", (int)time(NULL));
+    const time_t observed_at = time(NULL);
+    const int response_time_unix = json_int(root, "time", (int)observed_at);
     next->aircraft_raw_count = total;
     next->aircraft_radius_miles = radius_miles;
     for (int i = 0; i < total; i++) {
@@ -4134,6 +4195,7 @@ static bool fetch_aircraft(app_data_status_t *next, const app_config_t *cfg)
         aircraft.vertical_rate_mps =
             aircraft.vertical_rate_valid ? (float)vertical_rate->valuedouble : 0.0f;
         aircraft.position_unix = cJSON_IsNumber(time_position) ? time_position->valueint : response_time_unix;
+        if (!app_aircraft_position_current(aircraft.position_unix, observed_at)) continue;
         aircraft.contact_unix = cJSON_IsNumber(last_contact) ? last_contact->valueint : aircraft.position_unix;
         aircraft.category = cJSON_IsNumber(category) ? category->valueint : 0;
         aircraft.distance_nm = distance_nm(lat, lon, aircraft.latitude, aircraft.longitude);
@@ -4187,7 +4249,9 @@ static TickType_t ticks_until(TickType_t now, TickType_t due)
 }
 
 typedef enum { FETCH_WEATHER = 1, FETCH_AIRCRAFT = 2, FETCH_AQ = 4, FETCH_ISS = 8, FETCH_METAR = 16 } fetch_source_t;
-static void fetch_one_source(fetch_source_t source)
+/* Only retry after a new connection if the previous attempt received no
+ * HTTP response. An empty successful feed is not a connection failure. */
+static bool fetch_one_source(fetch_source_t source)
 {
     app_config_t cfg;
     app_config_get(&cfg);
@@ -4204,14 +4268,14 @@ static void fetch_one_source(fetch_source_t source)
     next.state = APP_DATA_FETCHING;
     next.last_attempt_unix = (int)time(NULL);
 
-    bool any = false;
+    bool any = false, no_response = false;
     switch (source) {
     case FETCH_WEATHER:
         if (strcasecmp(next.weather_location_key, weather_cfg.location_key)) {
             next.weather_valid = false;
             next.weather_air_quality_valid = false;
         }
-        any = fetch_weather_current(&next, &weather_cfg);
+        any = fetch_weather_current(&next, &weather_cfg, &no_response);
         if (any) next.weather_fetched_unix = (int)time(NULL);
         break;
     case FETCH_AQ:
@@ -4224,7 +4288,7 @@ static void fetch_one_source(fetch_source_t source)
         break;
     case FETCH_ISS: any = fetch_iss_track(&next); break;
     case FETCH_AIRCRAFT:
-        if (cfg.opensky_enabled) any = fetch_aircraft(&next, &cfg);
+        if (cfg.opensky_enabled) any = fetch_aircraft(&next, &cfg, &no_response);
         else { next.aircraft_valid = false; next.aircraft_count = 0; }
         break;
     }
@@ -4233,6 +4297,7 @@ static void fetch_one_source(fetch_source_t source)
     next.state = (any || has_cached_data) ? APP_DATA_READY : APP_DATA_ERROR;
     if (any) next.fetched_unix = (int)time(NULL);
     write_status(&next);
+    return no_response;
 }
 
 static void data_task(void *arg)
@@ -4241,6 +4306,9 @@ static void data_task(void *arg)
     TickType_t next_slow_due = 0;
     TickType_t next_aircraft_due = 0;
     unsigned pending = 0;
+    unsigned missed = 0;
+    uint32_t previous_epoch = 0;
+    int64_t next_recovery_ms = 0;
     bool retry_validation_after_wifi = false;
     while (true) {
         if (data_paused) {
@@ -4277,15 +4345,35 @@ static void data_task(void *arg)
             }
             if (full_requested || aircraft_requested || ticks_due(now, next_aircraft_due))
                 pending |= FETCH_AIRCRAFT;
+            /* A rejoin can complete between task iterations or during a
+             * blocking request. Prioritize just the missed feeds once,
+             * without forcing a full refresh or bypassing provider gates. */
+            bool prioritize_radar = false;
+            if (previous_epoch != net.connection_epoch) {
+                previous_epoch = net.connection_epoch;
+                const int64_t clock_ms = esp_timer_get_time() / 1000;
+                if (missed && clock_ms >= next_recovery_ms) {
+                    pending |= missed;
+                    prioritize_radar = (missed & FETCH_AIRCRAFT) != 0;
+                    next_recovery_ms = clock_ms + AIRCRAFT_ERROR_RETRY_MS;
+                }
+            }
             /* One source at a time. Re-evaluate tracker and launch deadlines
              * between slow providers rather than after the entire batch. No
              * extra sockets/stacks or additional periodic provider calls. */
             if (pending) {
-                fetch_source_t source = (fetch_source_t)(pending & (0U - pending));
+                fetch_source_t source = prioritize_radar ? FETCH_AIRCRAFT :
+                    (fetch_source_t)(pending & (0U - pending));
                 pending &= ~(unsigned)source;
-                fetch_one_source(source);
+                if (fetch_one_source(source)) missed |= source;
+                else missed &= ~(unsigned)source;
                 if (source == FETCH_AIRCRAFT) {
-                    next_aircraft_due = xTaskGetTickCount() + pdMS_TO_TICKS(aircraft_refresh_delay_ms());
+                    const TickType_t due = xTaskGetTickCount() + pdMS_TO_TICKS(aircraft_refresh_delay_ms());
+                    /* A backup still in cooldown must not push out the
+                     * regularly scheduled attempt after a failed retry. */
+                    if (!prioritize_radar || !(missed & FETCH_AIRCRAFT) ||
+                        ticks_due(now, next_aircraft_due) || ticks_due(next_aircraft_due, due))
+                        next_aircraft_due = due;
                     refresh_aircraft_metadata_background();
                 }
             }

@@ -1,0 +1,36 @@
+AirESP32ace v0.1.8 — Wi-Fi recovery and Radar
+
+What changed
+
+- The instrument checks whether its Wi-Fi link and address are still valid.
+  If connections to multiple independent providers keep failing, it tries
+  rejoining the saved network. Retries slow down during longer outages.
+  A provider rate limit or rejected API key alone does not trigger a rejoin.
+- After reconnecting, the instrument prioritizes missed Radar and Weather
+  requests without forcing a full refresh. Provider limits still apply.
+- Radar checks position age before ranking aircraft. A recent radio contact
+  can no longer let an expired position crowd fresh traffic off the display.
+  Radar still hides old positions and can be empty if no fresh aircraft
+  match the selected range and filters.
+- The matching Mac app includes the updated firmware. The five-flight queue
+  and device-managed tracking remain available with the Mac closed.
+
+Updating an existing instrument
+
+1. Quit the companion, unzip AirESP32ace-macOS.zip, and copy AirESP32ace.app
+   to Applications. This is an ad-hoc signed, non-notarized Apple-silicon
+   build for macOS 15 or newer.
+2. Connect the intended Waveshare ESP32-S3-Touch-AMOLED-1.75C by USB-C.
+   Choose Update Firmware, not Erase & Set Up. This updates only the app
+   partition and keeps your settings, saved flights and artwork.
+3. For manual USB updates, the application is AirESP32ace_201226_v06.bin
+   at 0x10000. Bootloader and partition-table files are for fresh setups.
+
+Verification and limits
+
+Firmware host tests covered a simulated four-hour outage, 500 sleep/wake
+cycles, late and missing network events, provider failures, and 2,145
+crowded Radar scenarios. Both copies of the bundled app image match the
+standalone firmware. The Mac package passed signature and portable setup
+checks. Physical outage recovery on this public build and installation on
+a second clean Mac have not been verified.

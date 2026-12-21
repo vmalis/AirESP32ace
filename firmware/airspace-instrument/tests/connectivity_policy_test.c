@@ -29,6 +29,11 @@ int main(void)
     assert(r.failures == 0);
 
     const int now=1800000000;
+    assert(!app_aircraft_position_current(0, now));
+    assert(!app_aircraft_position_current(now - 181, now));
+    assert(app_aircraft_position_current(now - 180, now));
+    assert(app_aircraft_position_current(now + 60, now));
+    assert(!app_aircraft_position_current(now + 61, now));
     app_data_status_t cache = {.aircraft_valid=true, .iss_valid=true, .weather_valid=true,
         .iss_track_count=1, .aircraft_count=3, .aircraft_fetched_unix=now, .weather_fetched_unix=now,
         .revision=42, .fetched_unix=now};

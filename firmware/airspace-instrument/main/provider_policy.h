@@ -34,6 +34,13 @@ static inline app_api_health_state_t app_provider_health(int code, bool valid)
     return APP_API_HEALTH_UNAVAILABLE;
 }
 
+/* Apply the same validity window before ranking and again on read. A
+ * recent radio contact does not make an old coordinate drawable. */
+static inline bool app_aircraft_position_current(int observed, int64_t now)
+{
+    return observed > 0 && now - observed <= 180 && observed <= now + 60;
+}
+
 /* Filter on read, not just after another network response: outage and sleep
  * must not leave the final targets/orbit looking live indefinitely. */
 static inline void app_expire_observations(app_data_status_t *s, int64_t now)
@@ -44,7 +51,7 @@ static inline void app_expire_observations(app_data_status_t *s, int64_t now)
         int kept = 0;
         for (int i = 0; i < s->aircraft_count && i < APP_MAX_AIRCRAFT; i++) {
             int observed = s->aircraft[i].position_unix;
-            if (observed <= 0 || now - observed > 180 || observed > now + 60) {
+            if (!app_aircraft_position_current(observed, now)) {
                 delta++;
                 continue;
             }

@@ -87,7 +87,9 @@ Download [AirESP32ace-macOS.zip](release/macos/AirESP32ace-macOS.zip), unzip it,
 
 The archive is built from the source in this repository and includes the native device renderer and firmware installer resources. Its SHA-256 checksum is published in [release/macos/SHA256SUMS](release/macos/SHA256SUMS).
 
-Version **0.1.7** lets you prepare five non-overlapping flights. Each keeps its own Live Route and Straight-line Route maps and airport flags. The Mac prepares the queue; the instrument tracks one flight at a time and advances it even with the Mac closed. See [autonomous flight tracking](docs/autonomous-flight-tracking.md).
+Version **0.1.8** improves Wi-Fi recovery when the instrument appears connected but data stops arriving. After reconnecting it prioritizes missed Radar and Weather updates. Expired positions no longer crowd fresh aircraft off Radar. See the [release notes](release/v0.1.8-notes.txt).
+
+You can prepare five non-overlapping flights. Each keeps its own Live Route and Straight-line Route maps and airport flags. The Mac prepares the queue; the instrument tracks one flight at a time and advances it even with the Mac closed. See [autonomous flight tracking](docs/autonomous-flight-tracking.md).
 
 Use the matching [Mac app](release/macos) and [firmware](release/firmware) from this revision. On an existing instrument choose **Update Firmware**, not **Erase & Set Up**. Update before syncing a queue that uses the fifth slot. Earlier [tagged releases](https://github.com/vmalis/AirESP32ace/releases) remain available.
 
@@ -117,16 +119,21 @@ The full bundle expects the firmware dependencies to have been resolved once, as
 
 ### 4. Build the firmware
 
-Install [ESP-IDF 5.5 or newer](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/) and activate its environment, then:
+Install [ESP-IDF 5.5 or newer](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/) and activate its environment. On a clean checkout, resolve the pinned dependencies, then apply the display patch before building:
 
 ```bash
 cd AirESP32ace
 ./scripts/idf.sh firmware/airspace-instrument set-target esp32s3
+git apply --check scripts/waveshare-small-display-buffers.patch
+git apply scripts/waveshare-small-display-buffers.patch
+./scripts/idf.sh firmware/airspace-instrument reconfigure
 ./scripts/idf.sh firmware/airspace-instrument menuconfig
 ./scripts/idf.sh firmware/airspace-instrument build
 ```
 
-In `menuconfig`, open **AirESP32ace** and enter the initial Wi-Fi/location values. The generated `sdkconfig` contains local credentials and is ignored by Git.
+The patch makes Waveshare BSP 3.0.0 use the same six-row height for the LVGL draw buffers and the SPI transfer limit. Apply it once per fresh dependency install. If the check fails, stop and verify the dependency version or use `git apply --reverse --check scripts/waveshare-small-display-buffers.patch` to check whether it is already applied. Before flashing, verify `CONFIG_BSP_LCD_BUFFER_HEIGHT=6` and `CONFIG_BSP_LCD_TRANS_QUEUE_DEPTH=1` in `firmware/airspace-instrument/sdkconfig`.
+
+In `menuconfig`, keep Wi-Fi credentials blank for distributable builds. Use the companion for personal setup. The generated `sdkconfig` is ignored by Git.
 
 ### 5. Flash and connect
 

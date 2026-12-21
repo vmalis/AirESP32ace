@@ -1,0 +1,39 @@
+# AirESP32ace
+# Created by VM, December 2026
+# Waveshare esp32_s3_touch_amoled_1_75c 3.0.0 (Apache-2.0).
+# AirESP32ace modification: use one configured stripe height for LVGL and SPI.
+diff --git a/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/Kconfig b/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/Kconfig
+index 6c1ddc8..9f11dbd 100644
+--- a/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/Kconfig
++++ b/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/Kconfig
+@@ -54,2 +54,14 @@ menu "Board Support Package"
+     menu "Display"
++        config BSP_LCD_BUFFER_HEIGHT
++            int "LVGL partial-render buffer height"
++            default 96
++            # Small stripes substantially reduce the contiguous internal-DMA
++            # allocation needed by the SPI panel driver.  Six lines are enough
++            # for this panel and keep bitmap flushes reliable when PSRAM-backed
++            # UI assets leave the internal heap fragmented.
++            range 4 466
++            help
++                Height in rows of each PSRAM-backed LVGL draw buffer. Taller
++                buffers reduce QSPI transaction overhead for animation.
++
+         config BSP_LCD_TRANS_QUEUE_DEPTH
+diff --git a/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/esp32_s3_touch_amoled_1_75c.c b/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/esp32_s3_touch_amoled_1_75c.c
+index 09b78ac..f417b8e 100644
+--- a/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/esp32_s3_touch_amoled_1_75c.c
++++ b/firmware/airspace-instrument/managed_components/waveshare__esp32_s3_touch_amoled_1_75c/esp32_s3_touch_amoled_1_75c.c
+@@ -460,4 +460,5 @@ static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
+     assert(cfg != NULL);
++    const int buffer_height = CONFIG_BSP_LCD_BUFFER_HEIGHT;
+     const bsp_display_config_t disp_config = {
+-        .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8,
++        .max_transfer_sz = BSP_LCD_H_RES * buffer_height * BSP_LCD_BITS_PER_PIXEL / 8,
+     };
+@@ -475,3 +476,3 @@ static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
+             .ver_res = BSP_LCD_V_RES,
+-            .buffer_height = 50,
++            .buffer_height = buffer_height,
+             .use_psram = true,
